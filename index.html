@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="es" class="icons-pending">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cuaderno de salud familiar</title>
+<meta name="claude:search" content="Cuaderno privado de salud para una familia. Cada persona tiene su ficha de antecedentes, un historial fechado de síntomas, analíticas, fotos, mediciones y notas, y valoraciones orientativas con posibles causas y pruebas sugeridas. Aplicación de una pantalla con barra de navegación, línea de tiempo y tarjetas; también llamado historial médico familiar o diario de salud.">
+<meta name="description" content="Cuaderno privado de salud de la familia.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#f8fafd" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-title" content="Salud">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-180.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<a class="skip" href="#contenido">Saltar al contenido</a>
+
+<div class="shell">
+  <claude-header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><span class="ms fill" data-i="favorite">favorite</span></span>
+      <span class="brand-name">Cuaderno<span class="brand-rest"> de salud</span></span>
+    </div>
+    <button type="button" class="chip-btn" id="btn-privacy" aria-haspopup="dialog">
+      <span class="ms" aria-hidden="true" data-i="lock">lock</span><span>Privado</span>
+    </button>
+  </claude-header>
+
+  <nav class="nav" id="nav" aria-label="Secciones">
+    <button type="button" class="fab" id="fab" aria-label="Añadir al cuaderno" aria-haspopup="dialog" hidden>
+      <span class="ms" aria-hidden="true" data-i="add">add</span><span class="fab-label">Añadir</span>
+    </button>
+    <a class="nav-item" href="#resumen" data-view="resumen"><span class="nav-pill"><span class="ms" aria-hidden="true" data-i="home">home</span></span><span class="nav-label">Resumen</span></a>
+    <a class="nav-item" href="#historial" data-view="historial"><span class="nav-pill"><span class="ms" aria-hidden="true" data-i="timeline">timeline</span></span><span class="nav-label">Historial</span></a>
+    <a class="nav-item" href="#valoraciones" data-view="valoraciones"><span class="nav-pill"><span class="ms" aria-hidden="true" data-i="stethoscope">stethoscope</span></span><span class="nav-label">Valoraciones</span></a>
+    <a class="nav-item" href="#ficha" data-view="ficha"><span class="nav-pill"><span class="ms" aria-hidden="true" data-i="assignment_ind">assignment_ind</span></span><span class="nav-label">Ficha</span></a>
+  </nav>
+
+  <div class="stage">
+    <div class="people" id="people" role="group" aria-label="Persona"></div>
+    <div class="jobbar" id="jobbar" role="status" aria-live="polite" hidden></div>
+    <main id="contenido" tabindex="-1">
+      <div class="boot" id="boot" role="status">
+        <div class="boot-line"></div>
+        <p>Abriendo el cuaderno…</p>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="snack" id="snack" role="status" aria-live="polite" hidden></div>
+<div id="dialogs"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

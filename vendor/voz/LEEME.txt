@@ -1,0 +1,10 @@
+Speech to text in the browser. Loaded only when someone uses the microphone button (js/voz.js, js/voz-worker.js).
+
+  transformers.min.js                      @huggingface/transformers 4.3.2            Apache-2.0  (transformers-LICENSE)
+  ort-wasm-simd-threaded.asyncify.mjs      onnxruntime-web 1.31.0-dev.20260914-8d85527a0   MIT   (onnxruntime-LICENSE)
+  ort-wasm-simd-threaded.asyncify.wasm     the same package (26.9 MB)
+  ogg-opus-decoder.min.js                  ogg-opus-decoder 1.7.5                      MIT         (ogg-opus-decoder-LICENSE)
+
+All four files are byte-for-byte the ones published on npm (dist/ of each package). The two MIT notices were written
+from each package's metadata, because the npm packages carry no licence file of their own.
+The Whisper weights are not here: each device downloads them once from the host named in js/voz.js (ENGINE).

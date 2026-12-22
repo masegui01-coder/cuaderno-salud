@@ -1,0 +1,250 @@
+// Speech to text, on the person's own device. No audio ever leaves it: Whisper runs in the browser (transformers.js,
+// served by this same site, inside a Worker), and only its weights are downloaded, once, from the model host.
+//
+// The rest of the app sees a small interface:
+//   decodeAudio(blob)            → { pcm: Float32Array at 16 kHz mono, secs }
+//   transcribe(pcm, { onStep })  → text (Spanish), or throws { code }      onStep({ phase: 'load' | 'run', done, total })
+//   sniff(bytes)                 → the audio type a file really is, by its first bytes
+// Tests put their own engine in window.__VOZ_ENGINE: { load(onLoad, signal), run(pcm, signal) }.
+
+// ---------- The model: everything about it is here ----------
+export const ENGINE = {
+  host: 'https://huggingface.co',            // where the weights come from (the only thing fetched from another site)
+  model: 'onnx-community/whisper-base',      // multilingual Whisper «base»: the smallest that writes Spanish well enough
+  language: 'spanish',                       // always Spanish: nothing is guessed from the first seconds
+  // Always WebAssembly with the small (8-bit) files: the same on every phone, and a third of the size of the GPU ones.
+  dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' },
+  // The runtime that travels with the app: its file, its real size, and what it weighs on the wire (compressed).
+  runtime: { file: 'ort-wasm-simd-threaded.asyncify.wasm', bytes: 26861777, wire: 7e6 },
+  // Megabytes of the one-off download, as told to the person before it starts. Measured: 79.7 MB of weights plus
+  // about 7 MB of runtime. Once it starts, the bar counts what really arrives.
+  approxMB: 90,
+};
+export const RATE = 16000;
+export const MAX_SECS = 300;          // a recording stops by itself at five minutes
+export const MAX_FILE_SECS = 600;     // an audio that is uploaded: ten minutes
+const WINDOW = 28;                    // seconds per piece: Whisper hears 30 at most
+const SEEK = 8;                       // how far back from the end of a piece a quiet moment is looked for
+
+// What kind of audio a file is, by its first bytes: kept with the code that stores audio, and offered here too.
+import { sniff, sniffBlob } from './backend.js';
+export { sniff, sniffBlob };
+
+// ---------- Decoding to what Whisper hears: 16 kHz, one channel ----------
+const VENDOR = new URL('../vendor/voz/', import.meta.url).href;
+
+function webDecode(buf) {
+  const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Offline) return Promise.reject(new Error('no web audio'));
+  let ctx;
+  try { ctx = new Offline(1, 1, RATE); } catch { ctx = new Offline(1, 1, 44100); }   // an old Safari will not go below 22 kHz
+  return new Promise((ok, bad) => { const p = ctx.decodeAudioData(buf, ok, bad); p?.then?.(ok, bad); });
+}
+
+let oggReady;
+function loadOgg() {
+  oggReady ||= new Promise((ok, bad) => {
+    const s = document.createElement('script');
+    s.src = VENDOR + 'ogg-opus-decoder.min.js';
+    s.onload = () => (window['ogg-opus-decoder']?.OggOpusDecoder ? ok(window['ogg-opus-decoder']) : bad(new Error('ogg')));
+    s.onerror = () => bad(new Error('ogg'));
+    document.head.append(s);
+  });
+  oggReady.catch(() => { oggReady = null; });
+  return oggReady;
+}
+// WhatsApp's voice notes are Ogg Opus, which Safari could not open until recently: they are decoded here instead.
+async function oggDecode(bytes) {
+  const { OggOpusDecoder } = await loadOgg();
+  const dec = new OggOpusDecoder();
+  await dec.ready;
+  try {
+    const out = await dec.decodeFile(bytes);
+    if (!out.samplesDecoded) throw new Error('empty');
+    return { sampleRate: out.sampleRate, numberOfChannels: out.channelData.length, length: out.samplesDecoded, getChannelData: (i) => out.channelData[i] };
+  } finally { dec.free(); }
+}
+
+/** One channel at 16 kHz, whatever came in. Going down in rate, each new sample is the mean of the ones it replaces. */
+export function toMono16k(audio) {
+  const n = audio.length, ch = audio.numberOfChannels;
+  let mono = audio.getChannelData(0);
+  if (ch > 1) {
+    mono = new Float32Array(n);
+    for (let c = 0; c < ch; c++) { const d = audio.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ch; }
+  }
+  if (audio.sampleRate === RATE) return mono;
+  const k = audio.sampleRate / RATE;
+  const out = new Float32Array(Math.floor(n / k));
+  for (let i = 0; i < out.length; i++) {
+    const a = Math.floor(i * k), b = Math.max(a + 1, Math.min(n, Math.floor((i + 1) * k)));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += mono[j];
+    out[i] = sum / (b - a);
+  }
+  return out;
+}
+
+/** Opens an audio of any kind the browser (or the Ogg decoder that travels with the app) understands. Throws { code: 'format' }. */
+export async function decodeAudio(blob) {
+  const buf = await blob.arrayBuffer();
+  let audio;
+  try { audio = await webDecode(buf.slice(0)); } catch {
+    if (sniff(new Uint8Array(buf.slice(0, 16))) !== 'audio/ogg') throw { code: 'format' };
+    try { audio = await oggDecode(new Uint8Array(buf)); } catch { throw { code: 'format' }; }
+  }
+  if (!audio?.length) throw { code: 'format' };
+  const pcm = toMono16k(audio);
+  return { pcm, secs: pcm.length / RATE };
+}
+
+/** A WAV file from decoded sound: what any browser can play when it cannot play the original. */
+export function wavBlob(pcm, rate = RATE) {
+  const v = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const put = (at, s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); };
+  put(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); put(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); put(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 32767, true);
+  return new Blob([v], { type: 'audio/wav' });
+}
+
+// ---------- Long audio goes in pieces, cut where nobody is speaking ----------
+/** Where to cut `pcm` so that every piece is at most WINDOW seconds: at the quietest moment of the last seconds of each. */
+export function cuts(pcm, rate = RATE) {
+  const out = [0];
+  const win = WINDOW * rate, seek = SEEK * rate, frame = Math.floor(rate * 0.1);
+  while (pcm.length - out[out.length - 1] > win) {
+    const from = out[out.length - 1] + win - seek, to = out[out.length - 1] + win;
+    let best = to, low = Infinity;
+    for (let i = from; i + frame <= to; i += frame) {
+      let e = 0;
+      for (let j = i; j < i + frame; j += 4) e += pcm[j] * pcm[j];
+      if (e < low) { low = e; best = i + (frame >> 1); }
+    }
+    out.push(best);
+  }
+  out.push(pcm.length);
+  return out;
+}
+
+/** Whisper writes these when there is only noise or silence: they are not something the person said. */
+const NOISE = /^\s*(?:\[[^\]]*\]|\([^)]*\)|♪+|\*[^*]*\*|subt[ií]tulos? (?:realizados? )?por[^.]*\.?|gracias por ver(?: el v[ií]deo)?\.?|¡?suscr[ií]bete!?\.?)\s*$/i;
+export const tidy = (text) => String(text || '').replace(/\s+/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim();
+const said = (text) => { const t = tidy(text); return NOISE.test(t) ? '' : t; };
+
+// ---------- The engine: a Worker with the model in it ----------
+let worker = null, loaded = null, calls = new Map(), seq = 0, onLoad = null;
+let endLoad = null;   // settles the load that is under way, so that stopping it is noticed at once
+
+/** Megabytes the person is told about before the first download. */
+export const approxMB = () => ENGINE.approxMB;
+
+/** Stops everything: the Worker goes, the load under way ends as cancelled, and so does whatever was being heard. */
+function stopWorker() {
+  worker?.terminate();
+  worker = null; loaded = null;
+  const end = endLoad; endLoad = null;
+  end?.({ code: 'cancelled' });
+  for (const c of calls.values()) c.bad({ code: 'cancelled' });
+  calls = new Map();
+}
+
+// Why the engine could not start, told apart as far as its message allows.
+function codeOf(message) {
+  const m = String(message || '');
+  if (/failed to fetch|networkerror|load failed|network|fetch|content security|csp|blocked|401|403|404|5\d\d|could not locate file/i.test(m)) return 'download';
+  if (/memory|allocation|out of bounds|rangeerror|aborted\(|oom/i.test(m)) return 'memory';
+  return 'engine';
+}
+
+/** Starts one Worker and loads the model in it. Whatever ends this load cleans up after itself, and only itself. */
+function startWorker() {
+  return new Promise((ready, fail) => {
+    let w, stall;
+    try { w = new Worker(new URL('./voz-worker.js', import.meta.url), { type: 'module' }); } catch (e) { fail({ code: 'engine', message: e?.message }); return; }
+    worker = w;
+    const bad = (why) => {
+      clearTimeout(stall);
+      if (endLoad === bad) endLoad = null;
+      w.terminate();
+      if (worker === w) worker = null;
+      fail(why);
+    };
+    endLoad = bad;
+    // Nothing arriving for three minutes means the download has stalled.
+    const alive = () => { clearTimeout(stall); stall = setTimeout(() => bad({ code: 'download', message: 'stalled' }), 180000); };
+    alive();
+    w.onerror = (e) => bad({ code: codeOf(e?.message), message: e?.message || 'worker' });
+    w.onmessage = ({ data }) => {
+      if (data.type === 'progress') { alive(); onLoad?.(data.done, data.total); }
+      else if (data.type === 'ready') { clearTimeout(stall); if (endLoad === bad) endLoad = null; ready(); }
+      else if (data.type === 'failed') bad({ code: codeOf(data.message), message: data.message });
+      else if (data.type === 'text') { calls.get(data.id)?.ok(data.text); calls.delete(data.id); }
+      else if (data.type === 'error') { calls.get(data.id)?.bad({ code: codeOf(data.message) === 'memory' ? 'memory' : 'engine', message: data.message }); calls.delete(data.id); }
+    };
+    w.postMessage({ type: 'load', host: ENGINE.host, model: ENGINE.model, dtype: ENGINE.dtype, runtime: ENGINE.runtime, vendor: VENDOR });
+  });
+}
+
+const real = {
+  /** Gets the model ready (downloading it the first time). A load that fails is forgotten, so the next try starts clean. */
+  load(report) {
+    onLoad = report;
+    if (!loaded) {
+      const mine = loaded = startWorker();
+      mine.catch(() => { if (loaded === mine) loaded = null; });
+    }
+    return loaded;
+  },
+  run(pcm) {
+    return new Promise((ok, bad) => {
+      if (!worker) { bad({ code: 'engine', message: 'no worker' }); return; }
+      const id = ++seq;
+      calls.set(id, { ok, bad });
+      worker.postMessage({ type: 'run', id, pcm, language: ENGINE.language }, [pcm.buffer]);
+    });
+  },
+  stop: stopWorker,
+};
+const engine = () => window.__VOZ_ENGINE || real;
+
+const READY = 'csf.voz';
+/** True once this device has downloaded the model: the first-download notice is not shown again. */
+export const engineKnown = () => { try { return localStorage.getItem(READY) === ENGINE.model; } catch { return false; } };
+
+/**
+ * Turns decoded sound into Spanish text. Throws { code }: cancelled · download (the model could not be fetched) ·
+ * memory · engine · empty (nothing intelligible was said).
+ */
+export async function transcribe(pcm, { onStep, signal } = {}) {
+  const eng = engine();
+  const gone = () => { if (signal?.aborted) throw { code: 'cancelled' }; };
+  // Stopping is immediate: the Worker goes, and this function stops waiting even if the engine never answers.
+  let quit;
+  const stopped = new Promise((_, bad) => { quit = () => bad({ code: 'cancelled' }); });
+  stopped.catch(() => {});
+  const abort = () => { quit(); eng.stop?.(); };
+  signal?.addEventListener('abort', abort);
+  try {
+    gone();
+    onStep?.({ phase: 'load', done: 0, total: 0 });
+    await Promise.race([eng.load((done, total) => onStep?.({ phase: 'load', done, total }), signal), stopped]);
+    gone();
+    try { localStorage.setItem(READY, ENGINE.model); } catch { /* private mode */ }
+    const at = cuts(pcm);
+    const texts = [];
+    for (let i = 0; i + 1 < at.length; i++) {
+      onStep?.({ phase: 'run', done: i, total: at.length - 1 });
+      const text = await Promise.race([eng.run(pcm.slice(at[i], at[i + 1]), signal), stopped]);
+      gone();
+      if (said(text)) texts.push(said(text));
+    }
+    onStep?.({ phase: 'run', done: at.length - 1, total: at.length - 1 });
+    const all = tidy(texts.join(' '));
+    if (!all) throw { code: 'empty' };
+    return all;
+  } catch (e) {
+    if (signal?.aborted) throw { code: 'cancelled' };
+    throw e?.code ? e : { code: 'engine', message: e?.message };
+  } finally { signal?.removeEventListener('abort', abort); }
+}
