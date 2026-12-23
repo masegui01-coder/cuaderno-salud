@@ -532,7 +532,11 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     tell(`La grabación se paró en ${spoken(secs)}. Pulsa Seguir para continuar.`);
     keepPiece(piece, secs);
   }
-  async function recorded(blob, secs, why) {
+  // The notebook stopped being shared in the middle: what has been said is kept, and the page hands it back.
+  let ended = null;
+  api.el.handOver = async () => { if (!rec) return; const kept = new Promise((r) => { ended = r; }); rec.stop(); await Promise.race([kept, new Promise((r) => setTimeout(r, 3000))]); };
+  async function recorded(...a) { try { await keepRecording(...a); } finally { ended?.(); ended = null; } }
+  async function keepRecording(blob, secs, why) {
     rec = null; sleep();
     if (closed) { dropPartial(); return; }
     if (secs < 1 || !blob.size) { dropPartial(); choose('No se ha grabado nada. Mantén la grabación al menos un segundo.'); return; }

@@ -92,7 +92,7 @@ export const PNI = [
     text('his_antes', '¿Cuándo fue la última vez que te sentiste bien del todo?', { when: true }),
     text('his_cambio', '¿Qué pasaba en tu vida cuando empezaste a encontrarte peor?', { when: true, hint: 'Una mudanza, una infección, un parto, una pérdida, mucho trabajo…' }),
     pick('his_infancia', 'En tu infancia, ¿tuviste muchas infecciones o antibióticos?', ['No', 'Sí', 'No lo sé'], [1]),
-    text('his_suceso', '¿Algo difícil que creas que te sigue afectando?', { when: true, hint: 'Solo si quieres contarlo: lo leerá toda la familia aprobada.' }),
+    text('his_suceso', '¿Algo difícil que creas que te sigue afectando?', { when: true, hint: 'Solo si quieres contarlo: lo leerá quien vea este cuaderno.' }),
     text('his_mejorar', '¿Qué es lo primero que te gustaría mejorar?'),
   ] },
 ];
@@ -121,6 +121,7 @@ export function pniAnswers(raw) {
   return out;
 }
 
+export const questionText = (id) => ITEMS.get(id)?.q || '';
 export const answerText = (id, v) => { const q = ITEMS.get(id); return !q ? '' : q.type === 'text' ? String(v) : q.options.find(([k]) => k === v)?.[1] || ''; };
 export const standsOut = (id, v) => !!ITEMS.get(id)?.high?.includes(v);
 

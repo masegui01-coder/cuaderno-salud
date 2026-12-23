@@ -40,7 +40,7 @@ export function openPni(pid) {
         h('p', { class: 'prose' }, PNI_NOTE),
         h('ul', { class: 'bullets' },
           h('li', null, icon('schedule'), h('span', null, `${total} preguntas en ${PNI.length} áreas, unos 8 minutos. Todas se pueden dejar en blanco.`)),
-          h('li', null, icon('group'), h('span', null, 'Tus respuestas las ve toda la familia aprobada, como el resto del cuaderno.')),
+          h('li', null, icon('group'), h('span', null, 'Tus respuestas las ven las personas con quienes se comparte este cuaderno, como el resto.')),
           h('li', null, icon('auto_awesome'), h('span', null, later() ? `Claude las valorará junto con tu historial ${laterText()}.` : 'Al terminar, Claude las valora junto con el historial.'))),
         age != null && age < PNI_ADULT ? h('div', { class: 'notice', id: 'pni-young' }, icon('info'), h('div', null, 'Este cuestionario está pensado para personas adultas. Con un niño o una niña, contesta solo lo que tenga sentido y deja lo demás en blanco.')) : null,
         n ? h('div', { class: 'notice' }, icon('history'), h('div', null, `Tienes ${n} ${n === 1 ? 'respuesta' : 'respuestas'} de otra vez. Puedes seguir donde estabas.`)) : null,

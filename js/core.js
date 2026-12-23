@@ -44,7 +44,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
  * Forgets everything half written in this tab: on every sign-out ('out'), and when someone else signs in ('other').
  * Resolves once it is really gone, so a sign-out can wait for it.
  */
-export function forgetWriting(why = 'out') { U.drafts = {}; U.draftAt = {}; U.fichaDrafts = {}; U.fichaBase = {}; sess.clear(); return Promise.all(forgetters.map((fn) => fn(why))); }
+export function forgetWriting(why = 'out') { U.drafts = {}; U.draftAt = {}; U.fichaDrafts = {}; U.fichaBase = {}; sess.clear(); try { localStorage.removeItem('csf.known'); } catch { /* private mode */ } return Promise.all(forgetters.map((fn) => fn(why))); }
 const forgetters = [];
 export const onForget = (fn) => forgetters.push(fn);
 
@@ -55,11 +55,15 @@ export const sess = {
   get(k) { try { return JSON.parse(sessionStorage.getItem(SESS + k)); } catch { return null; } },
   set(k, v) { try { sessionStorage.setItem(SESS + k, JSON.stringify(v)); } catch { /* private mode */ } },
   del(k) { try { sessionStorage.removeItem(SESS + k); } catch { /* private mode */ } },
+  /** What follows `prefix` in every key that starts with it. */
+  keys(prefix) { try { return Object.keys(sessionStorage).filter((k) => k.startsWith(SESS + prefix)).map((k) => k.slice((SESS + prefix).length)); } catch { return []; } },
   clear() { try { for (const k of Object.keys(sessionStorage)) if (k.startsWith(SESS)) sessionStorage.removeItem(k); } catch { /* private mode */ } },
 };
 
 /** True while Claude is working on something (not when a job stopped on an error). */
 export const busy = () => !!U.job && !U.job.error;
+/** The same, for what the page shows: work on a notebook that is not shared with whoever is here goes on without a word. */
+export const working = () => busy() && !U.job.hush;
 
 // Pictures live in the database. A picture not yet here is fetched once; every <img data-asset="id">
 // gets it as soon as it arrives, without redrawing the page.

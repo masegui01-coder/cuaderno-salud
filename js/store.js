@@ -7,7 +7,7 @@ import { INTENSITY, DOC_TYPES, KINDS, TRIGGERS, URGENCY, FICHA_FIELDS, MEASURE_I
 import { moment, PRECS } from './when.js';
 import { pniAnswers } from './pni.js';
 
-import { newId, makeDb, makeAssets } from './backend.js';
+import { newId, makeDb, makeAssets, memberCode } from './backend.js';
 import { OWNER_NAME } from './config.js';
 
 const COLLECTIONS = ['profiles', 'fichas', 'entries', 'addenda', 'analyses', 'tests', 'requests'];
@@ -26,6 +26,13 @@ export const S = {
   confirmed: false,          // every collection has been read from the store, not from a cache
   dead: false,               // a listener ended with an error
   names: new Map(),
+  me: '',                    // the account this page speaks for: whoever signed in, or the one that runs the notebook
+  people: null,              // pid → who sees it [{ id, name, role }]; null when the notebook has no accounts
+  away: new Map(),           // pid → those it is shared with who have no access now
+  owners: new Map(),         // pid → { id, active }: whose each notebook is
+  noPeople: false,           // who sees what could not be read yet
+  onPeople: null,            // told what has changed in who sees what
+  others: [],                // Claude notebook only: people whose notebook is not shared with `me`. Valued, never shown
   profiles: [], fichas: [], entries: [], addenda: [], analyses: [], tests: [], requests: [],
 };
 
@@ -170,7 +177,7 @@ const KEEP = {
 //   entry.qa     an answer told with several audios has the later transcripts after its own text
 //   entry.voice  { pending: [clip ids still without text], late: [{ id, at }] transcripts added afterwards }
 // The same holds for an audio kept anywhere else (a version of the ficha, an aclaración, a question): see voiceOf.
-const R = { entries: [] };        // entries as they are stored
+const R = { entries: [], profiles: [] };      // entries as they are stored
 // An audio nobody has put into words: it has no text of its own, or the entry it is the text of was saved empty
 // (whatever the audio says about itself, an entry without a word still needs its transcription).
 const mute = (c) => !c.auto && !c.typed;
@@ -285,14 +292,14 @@ function subscribe() {
         return null;
       }
     }).filter((doc) => doc && (!KEEP[name] || KEEP[name](doc)));
-    if (name === 'entries') R.entries = list; else S[name] = list;
+    if (name === 'entries') R.entries = list; else if (name === 'profiles') { R.profiles = list; sortOut(); } else S[name] = list;
     if (name === 'entries' || name === 'addenda') hear();
     // Something written by an account this page has not heard of (approved a moment ago): its name is asked for now.
     if (S.source?.names && S.names && list.some((doc) => doc.by && !S.names.has(doc.by))) namesSoon();
     got.add(name);
     S.dead = false;   // data arrived: whatever failed before has recovered
     if (!snap.metadata?.fromCache) fresh.add(name);
-    if (got.size === COLLECTIONS.length) S.status = 'ready';
+    if (got.size === COLLECTIONS.length && S.status !== 'auth') S.status = 'ready';   // (a screen that asks something is not taken away)
     if (fresh.size === COLLECTIONS.length && !S.confirmed) { S.confirmed = true; S.slow = false; clearTimeout(slowTimer); }
     notify();
   }, () => {
@@ -346,7 +353,9 @@ const byNewest = (a, b) => (b.date || '').localeCompare(a.date || '') || (b.crea
 // Oldest first, with anything undated after the dated ones.
 const oldestFirst = (k) => (a, b) => (!a[k] - !b[k]) || (a[k] || '').localeCompare(b[k] || '');
 
-export const profile = (pid) => S.profiles.find((p) => p.id === pid) || null;
+export const profile = (pid) => S.profiles.find((p) => p.id === pid) || S.others.find((p) => p.id === pid) || null;
+/** A notebook this page works on but does not show. */
+export const hidden = (pid) => S.others.some((p) => p.id === pid);
 export const profilesSorted = () => [...S.profiles].sort(oldestFirst('createdAt'));
 export const fichaVersions = (pid) => S.fichas.filter((f) => f.pid === pid).sort((a, b) => (b.savedAt || '').localeCompare(a.savedAt || ''));
 export const ficha = (pid) => fichaVersions(pid)[0] || null;
@@ -462,14 +471,14 @@ async function guard(run) {
 // for the store to send it back; the next snapshot replaces it with the stored copy.
 function local(collection, id, data) {
   const stored = collection === 'entries';
-  const list = stored ? R.entries : S[collection];
+  const list = stored ? R.entries : collection === 'profiles' ? R.profiles : S[collection];
   // A new document takes the shape the page expects, as it will when it comes back from the store.
   const old = list.find((d) => d.id === id);
   const doc = old ? { ...old, ...data } : { ...SHAPE[collection](data), id };
   const { id: _, ...raw } = doc;
   cache.set(collection + '/' + id, { sig: sig(raw), doc });
   const next = old ? list.map((d) => (d.id === id ? doc : d)) : [...list, doc];
-  if (stored) R.entries = next; else S[collection] = next;
+  if (stored) R.entries = next; else if (collection === 'profiles') { R.profiles = next; sortOut(id); } else S[collection] = next;
   if (stored || collection === 'addenda') hear();
   notify();
 }
@@ -558,6 +567,112 @@ export function plainError(m) {
   const found = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(t);
   if (found) { try { t = JSON.parse(`"${found[1]}"`); } catch { t = found[1]; } }
   return t.replace(/[{}"\[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+}
+
+// ---------- Whose each notebook is ----------
+const made = new Set();   // created here a moment ago: shown before the database has said whose they are
+const gone = new Set();   // no longer shared with this account: out of the page at once, even if it cannot be read again now
+/**
+ * Which notebooks are shown. In the Claude notebook every person's data arrives (it values them all): only those shared
+ * with its account are shown and, while nobody has said which account that is, only those made here that belong to no
+ * account. (One an account has just made arrives before the list that says whose it is: it carries who wrote it.)
+ */
+function sortOut(id) {
+  if (id && !R.profiles.find((p) => p.id === id)?.fromDb) made.add(id);
+  const list = (p) => S.people?.get(p.id) || [];
+  const seen = (p) => S.mode !== 'owner' ? !gone.has(p.id) : !S.people ? !S.source?.people : made.has(p.id) || (S.me ? list(p).some((x) => x.id === S.me) : !p.by && !S.owners.has(p.id));
+  S.profiles = R.profiles.filter(seen);
+  S.others = S.mode === 'owner' ? R.profiles.filter((p) => !seen(p)) : [];
+}
+let askedFor = '';   // the account the last answer was sorted for
+const KNOWN = 'csf.known';   // which notebooks this account saw the last time, to say what has changed since
+/**
+ * Reads who sees what. When the notebooks this account sees have changed, everything is read again: a notebook
+ * shared today brings what was written in it before.
+ * Tells S.onPeople what changed, at once: { lost: [{ pid, name, own }], gained: [{ pid, by }], given: [pid], ready }.
+ * `ready` settles when what was written in the new ones has been read; nothing waits for it to leave the screen.
+ */
+let asks = 0, heard = 0;   // an answer that arrives after a later one is old news
+let leaving = '';          // the notebook this account has just left by itself
+export async function loadPeople() {
+  if (!S.source?.people) return;
+  const n = ++asks;
+  let rows;
+  try {
+    if (S.source.manager && !S.me) S.me = await S.source.manager();
+    rows = await S.source.people();
+  } catch (e) { if (!S.people) { S.noPeople = true; notify(); } throw e; }
+  if (n < heard) return;
+  heard = n;
+  const out = { lost: [], gained: [], given: [], first: !S.people, ready: Promise.resolve() };
+  const map = new Map(), away = new Map();
+  S.owners = new Map(rows.filter((r) => r.role === 'dueno').map((r) => [r.pid, { id: r.user_id, active: r.active !== false }]));
+  for (const r of rows) {
+    if (r.active === false) {   // without access now: they do not see it, but it is still shared with them (or theirs)
+      if (r.role !== 'dueno') away.set(r.pid, [...(away.get(r.pid) || []), { id: r.user_id, name: txt(r.name).trim() || 'Sin nombre', was: r.was === true }]);
+      continue;
+    }
+    if (!map.has(r.pid)) map.set(r.pid, []);
+    map.get(r.pid).push({ id: r.user_id, name: txt(r.name).trim() || 'Sin nombre', role: r.role === 'dueno' ? 'dueno' : 'comparte' });
+  }
+  for (const list of map.values()) list.sort((a, b) => (a.role === 'dueno' ? -1 : b.role === 'dueno' ? 1 : a.name.localeCompare(b.name, 'es')));
+  const mine = (m) => new Map([...(m || [])].map(([pid, l]) => [pid, l.find((x) => x.id === S.me)?.role]).filter(([, role]) => role));
+  const first = !S.people, now = mine(map);
+  const same = !first && sig([...S.away]) === sig([...away]);
+  S.away = away; S.noPeople = false;
+  if (same && askedFor === S.me && sig([...S.people]) === sig([...map])) return;
+  let before = mine(S.people);
+  if (first) {
+    try { const k = JSON.parse(localStorage.getItem(KNOWN)); before = k?.me && k.me === S.me ? new Map(Object.entries(k.pids)) : null; } catch { before = null; }
+  } else if (askedFor !== S.me) before = null;
+  askedFor = S.me;
+  S.people = map;
+  if (S.me) try { localStorage.setItem(KNOWN, JSON.stringify({ me: S.me, pids: Object.fromEntries(now) })); } catch { /* private mode */ }
+  const lost = before ? [...before.keys()].filter((pid) => !now.has(pid)) : [];
+  out.lost = lost.map((pid) => ({ pid, name: profile(pid)?.name || '', own: pid === leaving }));
+  if (before) {
+    out.gained = [...now].filter(([pid, role]) => !before.has(pid) && !made.has(pid) && role === 'comparte').map(([pid]) => ({ pid, by: map.get(pid).find((x) => x.role === 'dueno')?.name || '' }));
+    out.given = [...now].filter(([pid, role]) => role === 'dueno' && !made.has(pid) && before.get(pid) !== 'dueno').map(([pid]) => pid);
+  }
+  const again = !first && S.mode === 'web' && (lost.length || [...now.keys()].some((pid) => !before?.has(pid) && !made.has(pid)));
+  for (const pid of now.keys()) { gone.delete(pid); made.delete(pid); }
+  for (const pid of lost) { gone.add(pid); made.delete(pid); }
+  if (lost.length && S.mode === 'web') {
+    R.entries = R.entries.filter((d) => !gone.has(d.pid));
+    for (const k of ['fichas', 'addenda', 'analyses', 'tests', 'requests']) S[k] = S[k].filter((d) => !gone.has(d.pid));
+    hear();
+  }
+  sortOut();
+  if (again) out.ready = Promise.resolve(S.db?.restart()).catch(() => {});
+  if (out.lost.length || out.gained.length || out.given.length) S.onPeople?.(out);
+  notify();
+}
+/** True when this account is known not to see that notebook (any more). */
+export const unseen = (pid) => !!(S.people && S.me && !made.has(pid) && !(S.people.get(pid) || []).some((x) => x.id === S.me));
+/** A name as it can be told apart: two accounts with the same one carry the code each of them sees in «Tu cuenta». */
+export function accountName(id, name) {
+  const n = name || 'Sin nombre';
+  return [...S.names.values()].filter((x) => norm(x) === norm(n)).length > 1 ? `${n} (código ${memberCode(id).replace(' ', '\u00a0')})` : n;
+}
+/** What the page says about who sees a notebook: { list, away, owner, mine, rest } or null when that is not known. */
+export function seenBy(pid) {
+  if (!S.people || !S.me) return null;
+  const list = (S.people.get(pid) || (made.has(pid) ? [{ id: S.me, name: S.names.get(S.me) || '', role: 'dueno' }] : [])).map((x) => ({ ...x, name: accountName(x.id, x.name) }));
+  const owner = list.find((x) => x.role === 'dueno') || null;
+  const away = (S.away.get(pid) || []).map((x) => ({ ...x, name: accountName(x.id, x.name) }));
+  return { list, away, owner, mine: owner?.id === S.me, rest: list.filter((x) => x.id !== S.me) };
+}
+/** A person's name on the page; when two notebooks share it, the one that is somebody else's says whose it is. */
+export function labelOf(p) {
+  if (S.profiles.filter((x) => norm(x.name) === norm(p.name)).length < 2) return p.name;
+  const s = seenBy(p.id);
+  return s && !s.mine && s.owner ? `${p.name} (de ${s.owner.name})` : p.name;
+}
+/** Changes who sees a notebook. A change that was saved but whose new list could not be read is not a failure: { code: 'stale' }. */
+export async function share(pid, userId, role) {
+  await guard(() => S.source.share(pid, userId, role));
+  leaving = userId === S.me && role === 'fuera' ? pid : '';
+  try { await loadPeople(); } catch { throw { code: 'stale' }; }
 }
 
 // ---------- Who wrote it ----------

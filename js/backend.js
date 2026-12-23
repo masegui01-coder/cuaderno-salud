@@ -26,6 +26,7 @@ export function makeDb(source, { pollMs = 20000 } = {}) {
   const rows = new Map();          // id → row
   const listeners = new Map();     // coll → Set of { next, fail }
   let since = '';
+  let gen = 0;                     // changes when everything is read again
   let started = false, pulling = null, again = false, timer = 0, soonTimer = 0, bad = false;
   // A burst of writes (a valoración and its tests) brings one read afterwards, not one per write.
   const soon = () => { clearTimeout(soonTimer); soonTimer = setTimeout(pull, 400); };
@@ -42,10 +43,11 @@ export function makeDb(source, { pollMs = 20000 } = {}) {
   async function pull() {
     if (pulling) { again = true; return pulling; }
     pulling = (async () => {
-      const first = !since;
+      const first = !since, mine = gen;
       // A change written a moment before another can become visible after it: each read looks a little way back.
       const from = since && since !== '0' && !Number.isNaN(Date.parse(since)) ? new Date(Date.parse(since) - 15000).toISOString() : since;
       const got = await source.rows(from);
+      if (mine !== gen) return;
       const touched = new Set(first ? listeners.keys() : []);
       for (const r of got) {
         if (!r || !ID.test(r.id) || typeof r.coll !== 'string') continue;
@@ -66,6 +68,14 @@ export function makeDb(source, { pollMs = 20000 } = {}) {
       if (again) { again = false; pull(); }
     });
     return pulling;
+  }
+
+  /** Starts over: the notebooks this account sees have changed, so what was read before no longer tells what there is. */
+  async function restart() {
+    gen++; rows.clear(); since = '';
+    // (a read that had begun before is no longer listened to; one that was waiting for it starts from nothing, as it should)
+    while (pulling) await pulling.catch(() => {});
+    if (!since) await pull();
   }
 
   function start() {
@@ -102,6 +112,7 @@ export function makeDb(source, { pollMs = 20000 } = {}) {
     // A read that starts now (one already under way may have begun before the latest change).
     // Resolves when that read has arrived, and throws when it could not be made.
     refresh: async () => { if (pulling) await pulling.catch(() => {}); await pull(); if (bad) throw { code: 'unavailable' }; },
+    restart,
     stop: () => clearTimeout(timer),
   };
 }
@@ -316,6 +327,12 @@ export function ownerSource(mcp, project) {
       : `insert into public.blobs (id, mime, b64) values (${lit(id)}, ${lit(mime)}, ${lit(b64)}) on conflict (id) do nothing returning id`),
     getBlob: async (id) => (await sql(`select mime, b64 from public.blobs where id = ${lit(id)}`))[0] || null,
     names: async () => (await sql(`select user_id, name from public.members where status = 'aprobado'`)).filter((m) => UUID.test(String(m.user_id))),
+    // Who sees each notebook, and which account is the one that runs it: this page shows only what that account sees.
+    people: async () => (await sql(`select s.pid, s.user_id, m.name, s.role, m.status = 'aprobado' as active, public.was_owner(s.pid, s.user_id) as was from public.shares_now s join public.members m on m.user_id = s.user_id`)).filter((r) => UUID.test(String(r.user_id))),
+    manager: async () => String((await sql(`select user_id from public.members where manager and status = 'aprobado'`))[0]?.user_id || ''),
+    setManager: (userId) => { if (!UUID.test(userId)) throw { code: 'bad_input' }; return sql(`select public.manager_set(${lit(userId)}::uuid)`); },
+    share: (pid, userId, role) => { if (!UUID.test(userId) || !ID.test(pid)) throw { code: 'bad_input' }; return sql(`select public.share_set((select user_id from public.members where manager), ${lit(pid)}, ${lit(userId)}::uuid, ${lit(role)})`); },
+    noOwner: async () => (await sql(`select i.data ->> 'name' as name from public.items i where coll = 'profiles' and not exists (select 1 from public.shares s where s.pid = i.id) order by created_at limit 50`)).map((r) => String(r.name || '')),
     // Everyone already decided, and the pending accounts oldest first: a flood of sign-ups never hides the real ones.
     members: async () => (await sql(`select user_id, email, name, status, ${UTC('created_at')} as created_at from (
         (select * from public.members where status <> 'pendiente' order by created_at desc limit 300)
@@ -378,6 +395,8 @@ export function webSource(sb) {
     putBlob: async (id, mime, b64, part) => { check(await sb.from('blobs').insert(part ? { id, mime, b64, part_of: part.partOf, seq: part.seq } : { id, mime, b64 })); },
     getBlob: async (id) => check(await sb.from('blobs').select('mime, b64').eq('id', id).maybeSingle()),
     names: async () => (check(await sb.rpc('member_names')) || []).filter((m) => UUID.test(String(m.user_id))),
+    people: async () => (check(await sb.rpc('notebook_people')) || []).filter((r) => UUID.test(String(r.user_id))),
+    share: async (pid, userId, role) => { check(await sb.rpc('share_notebook', { p_pid: pid, p_user: userId, p_role: role })); },
     subscribe(onChange) {
       try { sb.channel('cuaderno').on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => onChange()).subscribe(); } catch { /* polling still runs */ }
     },

@@ -2,7 +2,7 @@
 
 import { memberCode } from './backend.js';
 import { h, icon, $, hideSnack, field, setInvalid, focusKey, focusByKey, placeSnack, fmtDate, fmtDateTime, todayISO, nowLocalInput, num, fmtBytes } from './dom.js';
-import { S, later, laterText, profile, ficha, entry, addendaOf, fichaVersions, labSeries, pniOf, norm, byText } from './store.js';
+import { S, later, laterText, profile, seenBy, accountName, ficha, entry, addendaOf, fichaVersions, labSeries, pniOf, norm, byText } from './store.js';
 import { U, actions, assetUrl, busy, drafts } from './core.js';
 import { ACCEPT, MAX_FILES, MAX_PAGES, accepted } from './files.js';
 import {
@@ -12,7 +12,7 @@ import { withVoice, canVoice, clipsOf, hasClips, saveClips, dropClips, restoreCl
 import { whenField, guessWhen, fmtWhen } from './when.js';
 import { alertFor, alertForMeasure } from './alerts.js';
 import { pniAreas, pniTop, pniCount } from './pni.js';
-import { personFields, byNode } from './views.js';
+import { personFields, byNode, limitNote } from './views.js';
 
 let seq = 0;
 
@@ -21,13 +21,14 @@ let seq = 0;
  * Closing by Escape, the X or «Cancelar» first asks when something typed would be lost:
  * any filled control marked data-guard, or whatever `dirty()` reports.
  */
-export function openDialog({ title, wide, onBack, build, key, dirty, onDiscard, guardText = '¿Descartar lo que has escrito?' }) {
+export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty, onDiscard, guardText = '¿Descartar lo que has escrito?' }) {
   const id = 'dlg-' + ++seq;
   const opener = focusKey(document.activeElement);
   // A message about something earlier would sit over the new dialog's content.
   hideSnack();
   const dlg = h('dialog', { class: 'dlg' + (wide ? ' wide' : ''), 'aria-labelledby': id + '-t' });
   if (key) dlg.dataset.key = key;
+  if (pid) dlg.dataset.pid = pid;   // the notebook it shows: when that is no longer shared, the dialog goes
   const head = h('div', { class: 'dlg-head' });
   const body = h('div', { class: 'dlg-body' });
   const foot = h('div', { class: 'dlg-foot' });
@@ -239,6 +240,7 @@ export function openAdd(pid, startKind) {
     dirty: () => picked.length > 0 || (current ? hasClips(pid, current) : FORMS.some((f) => drafts.has(pid, f) || hasClips(pid, f))),
     onDiscard: () => { for (const f of current ? [current] : FORMS) { drafts.clear(pid, f); dropClips(pid, f); } },
   });
+  api.el.pendingFiles = () => picked;   // chosen and not saved yet: handed back if the notebook stops being shared
   if (startKind) go(startKind); else api.el.querySelector('.option')?.focus();
 
   function menu() {
@@ -810,10 +812,11 @@ function openImage(id, title) {
 // ---------- Person ----------
 export function openPerson() {
   openDialog({
-    title: 'Añadir persona', key: 'person',
+    title: 'Añadir persona', key: 'person', pid: '',
     build: (api) => ({
       body: [
         h('form', { id: 'person-form', class: 'stack', style: 'gap:20px', novalidate: true, onsubmit: (e) => { e.preventDefault(); actions.submitPerson('person', api); } }, personFields('person')),
+        S.people && S.me ? h('p', { class: 'hint', id: 'person-who' }, 'Lo verás solo tú, hasta que lo compartas. Si es de una persona adulta que tendrá su cuenta, es mejor que lo cree ella con la suya; si lo creas tú, luego podrás dárselo.') : null,
         errorBox('person-error'),
       ],
       foot: [
@@ -849,15 +852,15 @@ export function openVersion(fid) {
 // ---------- Privacy ----------
 export function openPrivacy() {
   openDialog({
-    title: 'Privado y sin borrar',
+    title: 'Privado y sin borrar', pid: '',
     build: (api) => ({
       body: h('div', { class: 'stack', style: 'gap:16px' },
         h('ul', { class: 'bullets' },
-          h('li', null, icon('lock'), h('span', null, h('strong', null, 'Solo lo ve la familia aprobada. '), 'Quien se registra no ve nada hasta que quien gestiona el cuaderno aprueba su cuenta. Los datos están en una base de datos propia de la familia (Supabase), no en ninguna cuenta de Claude.')),
+          h('li', null, icon('lock'), h('span', null, h('strong', null, 'Cada cuaderno lo ve solo quien su dueño elige. '), 'Lo compartes y lo dejas de compartir cuando quieras, desde el Resumen. Quien se registra no ve nada hasta que se aprueba su cuenta, y entonces solo ve lo suyo y lo que compartan con esa persona. Los datos están en una base de datos propia de la familia (Supabase), no en ninguna cuenta de Claude.')),
           h('li', null, icon('history'), h('span', null, h('strong', null, 'Nada se borra. '), 'Cada entrada guarda cuándo pasó (aunque sea aproximado) y cuándo se anotó. Las correcciones se añaden como aclaraciones, la ficha conserva todas sus versiones y una prueba descartada se puede recuperar.')),
           h('li', null, icon('auto_awesome'), h('span', null, h('strong', null, 'Claude solo interviene cuando toca. '), 'Lee la ficha y el historial de una persona cuando se pide una valoración, se anotan síntomas, se sube un documento, se contesta al asistente o se completa el cuestionario PNI. Lo hace desde el cuaderno de Claude de quien lo gestiona, con su cuenta.')),
           h('li', null, icon('stethoscope'), h('span', null, h('strong', null, 'Orienta, no diagnostica. '), 'Las valoraciones son hipótesis para hablar con tu médico. Ante un dolor fuerte, dificultad para respirar o cualquier señal de alarma, llama al 112.'))),
-        h('p', { class: 'foot' }, 'Todas las personas aprobadas ven los cuadernos de toda la familia.')),
+        h('p', { class: 'foot' }, 'Las valoraciones se hacen desde la cuenta de quien gestiona el cuaderno. Su página no le enseña los cuadernos que no se comparten con esa persona, pero la base de datos es suya y, con conocimientos técnicos, podría llegar a ellos.')),
       foot: [h('button', { type: 'button', class: 'btn filled', onclick: () => api.close() }, 'Entendido')],
     }),
   });
@@ -919,13 +922,19 @@ export function openFamily() {
       const revoking = confirming === 'revoke:' + m.user_id;
       return h('li', { class: 'member' + (asking || revoking ? ' asking' : '') },
         h('div', { class: 'member-who', tabindex: '-1', 'data-fk': `who-${m.user_id}` },
-          h('b', null, m.name || 'Sin nombre'),
+          h('b', null, (m.name || 'Sin nombre') + (m.user_id === S.me ? ' (tú)' : '')),
           h('span', { class: 't-small muted' }, `${m.email} · desde el ${fmtDate(m.created_at)}`),
-          m.status === 'pendiente' ? h('span', { class: 't-small' }, 'Código: ', h('strong', { class: 'member-code' }, code)) : null),
+          h('span', { class: 't-small' }, 'Código: ', h(m.status === 'pendiente' ? 'strong' : 'span', { class: 'member-code' }, code))),
         h('span', { class: `pill ${pill} plain` }, label),
-        revoking
+        confirming === 'notme:' + m.user_id
+          ? h('div', { class: 'member-confirm', role: 'group', 'aria-label': 'Confirmar: no es mi cuenta' },
+            h('p', { class: 't-small', tabindex: '-1', 'data-fk': `nconf-${m.user_id}` }, 'Volverás a elegir cuál es tu cuenta, y aquí verás los cuadernos de la que elijas.'),
+            h('div', { class: 'row member-act' },
+              act('change', 'Elegir otra', 'filled', 'account_circle', choose),
+              act('cancel', 'Cancelar', '', null, () => { confirming = ''; focusNext = { fk: `m-${m.user_id}-notme` }; paint(); })))
+          : revoking
           ? h('div', { class: 'member-confirm', role: 'group', 'aria-label': `Confirmar: quitar el acceso a ${who}` },
-            h('p', { class: 't-small', tabindex: '-1', 'data-fk': `rconf-${m.user_id}` }, `¿Quitar el acceso a ${who}? Dejará de ver el cuaderno al momento. Lo que anotó se queda y podrás devolverle el acceso cuando quieras.`),
+            h('p', { class: 't-small', tabindex: '-1', 'data-fk': `rconf-${m.user_id}` }, `¿Quitar el acceso a ${who}? Dejará de ver todos los cuadernos, en un minuto como mucho. Lo que anotó se queda y podrás devolverle el acceso cuando quieras.${owns(m.user_id)}`),
             h('div', { class: 'row member-act' },
               act('rechazado', 'Sí, quitar el acceso', 'filled', 'block'),
               act('cancel', 'Cancelar', '', null, () => { confirming = ''; focusNext = { fk: `m-${m.user_id}-revoke` }; paint(); })))
@@ -939,33 +948,190 @@ export function openFamily() {
           : h('div', { class: 'row member-act' },
             m.status !== 'aprobado' ? act('ask', 'Aprobar', 'filled', 'check', () => { if (busyId) return; confirming = m.user_id; focusNext = { fk: `conf-${m.user_id}` }; paint(); }) : null,
             m.status === 'pendiente' ? act('rechazado', 'Rechazar', '', null) : null,
-            m.status === 'aprobado' ? act('revoke', 'Quitar acceso', '', null, () => { if (busyId) return; confirming = 'revoke:' + m.user_id; focusNext = { fk: `rconf-${m.user_id}` }; paint(); }) : null));
+            m.user_id === S.me && S.source?.setManager ? act('notme', 'No es mi cuenta', '', null, () => { if (busyId) return; confirming = 'notme:' + m.user_id; focusNext = { fk: `nconf-${m.user_id}` }; paint(); }) : null,
+            m.status === 'aprobado' && m.user_id !== S.me ? act('revoke', 'Quitar acceso', '', null, () => { if (busyId) return; confirming = 'revoke:' + m.user_id; focusNext = { fk: `rconf-${m.user_id}` }; paint(); }) : null));
     };
-    box.replaceChildren(
-      h('p', { class: 'muted' }, 'Comparte el enlace de la web del cuaderno con la familia. Cada persona crea su cuenta con su correo y ve en pantalla un código: compruébalo con ella antes de aprobarla. Quitar el acceso no borra nada de lo que anotó.'),
+    box.replaceChildren(...[
+      h('p', { class: 'muted' }, 'Comparte el enlace de la web del cuaderno con la familia. Cada persona crea su cuenta y ve en pantalla un código: compruébalo con ella antes de aprobarla. Una cuenta aprobada solo ve los cuadernos que crea y los que se comparten con ella. Quitar el acceso no borra nada de lo que anotó.'),
+      !S.me && S.source?.setManager && list.some((m) => m.status === 'aprobado') ? h('div', { class: 'notice', id: 'family-who' }, icon('account_circle'), h('div', { class: 'stack tight' },
+        h('p', null, 'Falta decir cuál es tu cuenta. Hasta entonces aquí solo ves los cuadernos creados desde esta página que no son de nadie.'),
+        h('div', null, h('button', { type: 'button', class: 'btn small tonal', id: 'family-choose', onclick: choose }, 'Elegir mi cuenta')))) : null,
+      S.me ? h('p', { class: 'muted', id: 'family-hidden' }, 'Los cuadernos que no se comparten contigo no salen aquí, ni se dice de quién son. Claude los valora igual, y el resultado solo lo ve quien tiene acceso.') : null,
       h('div', { class: 'notice err', id: 'family-error', role: 'alert', hidden: !errText }, icon('error'), h('span', null, errText)),
       h('p', { class: 'sr-only', id: 'family-live', role: 'status' }),
       h('section', { class: 'stack tight' }, h('h3', { class: 't-title' }, waiting.length ? `Esperan aprobación (${waiting.length})` : 'Nadie espera aprobación'),
         waiting.length ? h('ul', { class: 'members' }, waiting.map(row)) : null),
-      ...(rest.length ? [h('section', { class: 'stack tight' }, h('h3', { class: 't-title' }, 'Cuentas'), h('ul', { class: 'members' }, rest.map(row)))] : []));
+      ...(rest.length ? [h('section', { class: 'stack tight' }, h('h3', { class: 't-title', tabindex: '-1', 'data-fk': 'accounts-title' }, 'Cuentas'), h('ul', { class: 'members' }, rest.map(row)))] : []),
+      ...((o) => (o.length ? [h('section', { class: 'stack tight' }, h('h3', { class: 't-title' }, 'Cuadernos que nadie gestiona ahora'), h('ul', { class: 'members' }, o))] : []))(orphans())].filter(Boolean));
     if (key) (focusByKey(key, box) || box.querySelector('button'))?.focus({ preventScroll: false });
     if (pendingAnnounce) { const live = $('family-live'); if (live) setTimeout(() => { live.textContent = pendingAnnounce; pendingAnnounce = ''; }, 50); }
   };
+  // Only what can be known here is told about an account's notebooks: those that are shared with whoever runs this one.
+  // Of the rest nothing is said, not even whether there are any: just how it works, always the same.
+  const REST = ' Si tiene cuadernos que no ves, siguen guardados: los ven las mismas personas que hasta ahora y volverán a ser suyos al devolverle el acceso.';
+  function owns(id) {
+    const names = S.profiles.filter((p) => S.owners.get(p.id)?.id === id).map((p) => p.name);
+    return (names.length ? ` ${names.length === 1 ? 'El cuaderno' : 'Los cuadernos'} de ${names.join(', ')} ${names.length === 1 ? 'es suyo: quien ya lo ve lo seguirá viendo' : 'son suyos: quien ya los ve los seguirá viendo'}, y desde aquí podrás ponerlo a cargo de una de esas personas mientras tanto.` : '') + REST;
+  }
+  /** Notebooks whose owner has no access, each with who may take charge of it meanwhile: only someone who already sees it. */
+  function orphans() {
+    if (!S.me) return [];
+    return [...S.owners].filter(([, o]) => !o.active).map(([pid, o]) => ({ pid, to: (S.people?.get(pid) || []).filter((x) => x.id !== o.id) })).filter((x) => x.to.length).map(({ pid, to }) => {
+      const seen = S.profiles.some((p) => p.id === pid);
+      const what = seen ? `El cuaderno de ${profile(pid).name}` : 'Un cuaderno que no ves';
+      const key = 'give:' + pid;
+      const asked = confirming.startsWith(key + ':') && to.find((x) => confirming === `${key}:${x.id}`);
+      const name = (x) => accountName(x.id, x.name);
+      return h('li', { class: 'member orphan' },
+        h('p', { class: 't-small', tabindex: '-1', 'data-fk': key }, asked
+          ? `${asked.id === S.me ? '¿Quedarte tú a cargo' : `¿Poner a ${name(asked)} a cargo`} de ${seen ? `este cuaderno (${profile(pid).name})` : 'este cuaderno'}? ${asked.id === S.me ? 'Decidirás' : 'Decidirá'} quién lo ve hasta que quien lo creó recupere el acceso; entonces volverá a ser suyo.`
+          : `${what}: quien lo creó no tiene acceso ahora. Alguien que ya lo ve puede quedarse a cargo:`),
+        h('div', { class: 'row member-act' }, asked ? [
+          h('button', { type: 'button', class: 'btn small filled', id: 'orphan-yes', 'aria-disabled': busyId ? 'true' : null, onclick: async () => {
+            if (busyId) return;
+            busyId = pid; errText = ''; paint();
+            try { await actions.share(pid, asked.id, 'dueno'); announce(asked.id === S.me ? 'Hecho: ahora está a tu cargo.' : `Hecho: ahora está a cargo de ${name(asked)}.`); } catch (e) { if (e?.code !== 'stale') errText = 'No se ha podido guardar. Vuelve a intentarlo.'; }
+            busyId = ''; confirming = ''; focusNext = { fk: 'accounts-title' }; paint();
+          } }, icon('check'), 'Sí'),
+          h('button', { type: 'button', class: 'btn small', onclick: () => { confirming = ''; focusNext = { fk: key }; paint(); } }, 'Cancelar'),
+        ] : to.map((x) => h('button', { type: 'button', class: 'btn small tonal', 'aria-disabled': busyId ? 'true' : null, onclick: () => { if (busyId) return; confirming = `${key}:${x.id}`; focusNext = { fk: key }; paint(); } }, x.id === S.me ? 'Quedármelo' : name(x)))));
+    });
+  }
+  const choose = async () => { try { errText = ''; await actions.changeAccount(); } catch { confirming = ''; errText = 'No se ha podido abrir la lista de cuentas. Comprueba la conexión y vuelve a intentarlo.'; paint(); } };
   let pendingAnnounce = '';
   const announce = (text) => { pendingAnnounce = text; };
   paint();
   actions.membersChanged = (next) => { list = next; if (box.isConnected) paint(); };
   actions.refreshMembers?.().catch(() => {});
   openDialog({
-    title: 'Familia', key: 'family',
+    title: 'Familia', key: 'family', pid: '',
     build: (api) => ({ body: box, foot: [h('button', { type: 'button', class: 'btn filled', onclick: () => api.close() }, 'Hecho')] }),
   });
+}
+
+// ---------- Who sees a notebook ----------
+export function openShare(pid) {
+  const p = profile(pid);
+  if (!p || !seenBy(pid)) return;
+  const nombre = p.name;
+  let asking = null;      // { id, role }: the change being confirmed
+  let busyNow = false, errText = '', focusNext = null, shown = '';
+  let dialog = null;
+  const box = h('div', { class: 'stack', style: 'gap:16px', id: 'share-body' });
+  const said = h('p', { class: 'share-said', id: 'share-said', role: 'status' });   // one and the same all along, so it is read out
+  const tell = (t) => { said.replaceChildren(...(t ? [icon('check_circle'), h('span', null, t)] : [])); };
+  const ASK = {
+    comparte: (n) => [`¿Compartir el cuaderno de ${nombre} con ${n}? Verá todo lo anotado, también lo de antes, y podrá añadir cosas.`, 'Sí, compartir', 'group'],
+    fuera: (n) => [`¿Dejar de compartirlo con ${n}? Ya no lo verá. Lo que anotó se queda en el cuaderno.`, 'Sí, dejar de compartir', 'block'],
+    dueno: (n) => [`¿Dar este cuaderno a ${n}? Será quien decida quién lo ve. Tú seguirás viéndolo, si no te lo quita.`, 'Sí, dárselo', 'check'],
+    dejar: () => [`¿Dejar de ver el cuaderno de ${nombre}? Para volver a verlo tendrán que compartirlo contigo otra vez.`, 'Sí, dejar de verlo', 'logout'],
+  };
+  const run = async (id, role, text) => {
+    if (busyNow) return;
+    busyNow = true; errText = ''; paint();
+    try {
+      await actions.share(pid, id, role === 'dejar' ? 'fuera' : role);
+      if (!seenBy(pid)?.list.some((x) => x.id === S.me)) { dialog?.close(); return; }   // (said by the page, which also hands back what was half written)
+      asking = null; focusNext = { fk: 'share-title' };
+      busyNow = false; paint(); tell(text);
+      return;
+    } catch (e) {
+      if (e?.code === 'stale') { asking = null; focusNext = { fk: 'share-title' }; errText = `${text || 'Hecho.'} Está guardado, pero ahora no se puede leer la lista: se pondrá al día en cuanto haya conexión.`; }
+      else errText = e?.code === 'unavailable' ? 'No se ha podido confirmar si se ha guardado. Comprueba la conexión y vuelve a pulsarlo: repetirlo no cambia nada si ya estaba hecho.' : 'No se ha podido cambiar: puede que su dueño lo haya cambiado mientras tanto. Cierra y vuelve a abrirlo.';
+    }
+    busyNow = false; paint();
+  };
+  const paint = () => {
+    const a = document.activeElement;
+    const key = focusNext || (box.contains(a) ? focusKey(a) : null);
+    focusNext = null;
+    const s = seenBy(pid);
+    if (!s) return;
+    shown = JSON.stringify([s, [...S.names]]);
+    if (asking && asking.role !== 'comparte' && asking.role !== 'dejar' && ![...s.list, ...s.away].some((x) => x.id === asking.id)) asking = null;   // they have left in the meantime
+    const ask = (id, role) => () => { if (busyNow) return; asking = { id, role }; tell(''); errText = ''; focusNext = { fk: 'share-ask' }; paint(); };
+    const btn = (id, role, text, who, cls = '') => h('button', { type: 'button', class: 'btn small ' + cls, 'data-fk': `s-${role}-${id}`, 'aria-label': `${text}: ${who}`, 'aria-disabled': busyNow ? 'true' : null, onclick: ask(id, role) }, text);
+    const confirm = (id, n) => {
+      const [text, yes, ico] = ASK[asking.role](n);
+      const done = { comparte: `Compartido con ${n}.`, fuera: `${n} ya no lo ve.`, dueno: `Ahora el cuaderno es de ${n}.`, dejar: '' }[asking.role];
+      return h('div', { class: 'member-confirm', role: 'group', 'aria-label': 'Confirmar' },
+        h('p', { class: 't-small', tabindex: '-1', 'data-fk': 'share-ask' }, text),
+        h('div', { class: 'row member-act' },
+          h('button', { type: 'button', class: 'btn small filled', id: 'share-yes', 'aria-disabled': busyNow ? 'true' : null, onclick: () => run(id, asking.role, done) }, icon(ico), busyNow ? 'Guardando…' : yes),
+          h('button', { type: 'button', class: 'btn small', 'aria-disabled': busyNow ? 'true' : null, onclick: () => { if (busyNow) return; focusNext = { fk: `s-${asking.role}-${id}` }; asking = null; paint(); } }, 'Cancelar')));
+    };
+    const row = (id, n, state, acts) => h('li', { class: 'member' + (asking?.id === id ? ' asking' : !state && acts?.filter(Boolean).length === 1 ? ' one' : '') },
+      h('div', { class: 'member-who' }, h('b', null, h('bdi', null, n))),
+      state ? h('span', { class: 'pill plain' + (state === 'Lo gestiona' || state === 'Es tuyo' ? ' ok' : '') }, state) : null,
+      asking?.id === id ? confirm(id, n) : acts?.some(Boolean) ? h('div', { class: 'row member-act' }, acts) : null);
+    const orphan = !s.owner && S.mode === 'owner';   // (only whoever runs the notebook may, and only to someone who already sees it)
+    const inside = new Set([...s.list, ...s.away].map((x) => x.id));
+    const outside = [...S.names].filter(([id]) => !inside.has(id) && id !== S.me).map(([id, n]) => ({ id, name: accountName(id, n) })).sort((x, y) => x.name.localeCompare(y.name, 'es'));
+    box.replaceChildren(...[
+      h('p', { class: 'muted', tabindex: '-1', 'data-fk': 'share-title' }, s.mine ? `El cuaderno de ${nombre} es tuyo: tú decides quién lo ve. Quien lo ve también puede añadir cosas.`  : s.owner ? `Este cuaderno es de ${s.owner.name}, que decide quién lo ve.` : orphan ? 'Quien lo creó no tiene acceso ahora. Una de las personas que lo ven puede quedarse a cargo mientras tanto.' : 'Quien lo creó no tiene acceso ahora. Quien gestiona la web puede ponerlo a cargo de una de las personas que lo ven.'),
+      h('div', { class: 'notice err', id: 'share-error', role: 'alert', hidden: !errText }, icon('error'), h('span', null, errText)),
+      said,
+      h('section', { class: 'stack tight' }, h('h3', { class: 't-title' }, 'Lo ven'),
+        h('ul', { class: 'members' }, s.list.map((x) => {
+          const n = x.id === S.me ? 'Tú' : x.name;
+          const own = x.role === 'dueno';
+          return row(x.id, n, own ? (x.id === S.me ? 'Es tuyo' : 'Lo gestiona') : '', [
+            s.mine && !own ? btn(x.id, 'fuera', 'Dejar de compartir', n) : null,
+            (s.mine || orphan) && !own ? btn(x.id, 'dueno', x.id === S.me ? 'Quedármelo' : 'Darle el cuaderno', n) : null,
+            !own && x.id === S.me ? btn(x.id, 'dejar', 'Dejar de verlo', nombre) : null,
+          ]);
+        }), s.away.map((x) => row(x.id, x.name, 'Sin acceso ahora', [s.mine && !x.was ? btn(x.id, 'fuera', 'Dejar de compartir', x.name) : null]))),
+        s.away.length ? h('p', { class: 't-small muted', id: 'share-away' }, s.away.some((x) => x.was) ? 'Quien está sin acceso no lo ve ahora. Este cuaderno lo creó una de esas personas: si recupera el acceso, volverá a ser suyo.' : 'Quien está sin acceso no lo ve ahora. Si le devuelven el acceso, volverá a verlo.') : null),
+      s.mine ? h('section', { class: 'stack tight' }, h('h3', { class: 't-title' }, 'Compartir con'),
+        outside.length ? h('ul', { class: 'members' }, outside.map((x) => row(x.id, x.name, '', [btn(x.id, 'comparte', 'Compartir', x.name, 'tonal')])))
+          : h('p', { class: 'muted', id: 'share-nobody' }, S.names.size > 1 ? 'Ya lo compartes con todas las cuentas aprobadas.' : 'Todavía no hay más cuentas aprobadas. Pasa el enlace del cuaderno a quien quieras: cuando cree su cuenta y se apruebe, aparecerá aquí.')) : null,
+      limitNote()].filter(Boolean));
+    if (key) (focusByKey(key, box) || box.querySelector('[data-fk="share-title"]'))?.focus({ preventScroll: false });
+  };
+  paint();
+  openDialog({
+    title: `Quién ve el cuaderno de ${nombre}`, key: 'share', pid,
+    build: (api) => { dialog = api; return { body: box, foot: [h('button', { type: 'button', class: 'btn filled', onclick: () => api.close() }, 'Hecho')] }; },
+  });
+  box.refresh = () => { const now = JSON.stringify([seenBy(pid), [...S.names]]); if (now !== shown && !busyNow) paint(); };   // somebody else changed it meanwhile
+  actions.refreshNames?.().then(() => { if (box.isConnected && !busyNow) paint(); }, () => {});
+}
+
+/** An open «Quién ve…» follows what others change. */
+export const refreshShare = () => document.querySelector('dialog[open] #share-body')?.refresh?.();
+
+/**
+ * A notebook stopped being shared while something was half done in it: the text and the audios go back to whoever
+ * made them. They stay on the device until this is closed, and closing it without having taken them is asked first.
+ */
+export function openLostText({ said, text, clips = [], files = [], forget }) {
+  const taken = new Set();
+  const all = () => (text ? taken.has('text') : true) && clips.every((c) => taken.has(c.id)) && files.every((f) => taken.has(f));
+  const urls = [];
+  const api = openDialog({
+    title: 'Ya no puedes escribir aquí', key: 'lost', pid: '',
+    dirty: () => !all(), guardText: 'Si lo cierras, se borra de este dispositivo. ¿Cerrarlo sin guardarlo aparte?',
+    build: (dlg) => {
+      const done = h('p', { class: 'share-said', role: 'status' });
+      const link = (blob, name, key, what) => { const url = URL.createObjectURL(blob); urls.push(url); return h('a', { class: 'btn small tonal', href: url, download: name, 'aria-label': `Descargar ${what}`, onclick: () => { taken.add(key); } }, icon('download'), 'Descargar'); };
+      const ext = (m) => (/mp4|m4a|aac/.test(m) ? 'm4a' : /ogg/.test(m) ? 'ogg' : /mpeg|mp3/.test(m) ? 'mp3' : /wav/.test(m) ? 'wav' : 'webm');
+      const what = [text ? 'el texto' : '', clips.length ? (clips.length === 1 ? 'el audio' : 'los audios') : '', files.length ? (files.length === 1 ? 'el archivo' : 'los archivos') : ''].filter(Boolean);
+      const list = what.length > 1 ? `${what.slice(0, -1).join(', ')} y ${what.at(-1)}` : what[0] || '';
+      return { body: h('div', { class: 'stack' }, h('p', null, `${said} Lo que tenías a medias no se ha guardado en él. Si quieres conservar ${list}, ${text && what.length > 1 ? 'cópialo y descárgalo' : text ? 'cópialo' : 'descárgalo'} ahora.`),
+        text ? field('lost-text', 'Tu texto', h('textarea', { id: 'lost-text', readonly: true, class: 'report', value: text })) : null,
+        clips.length ? h('ul', { class: 'stack tight', id: 'lost-clips' }, clips.map((c, i) => h('li', { class: 'row' }, player(c, `Audio ${i + 1}`), link(c.blob, `audio-${i + 1}.${ext(c.mime)}`, c.id, `el audio ${i + 1}`)))) : null,
+        files.length ? h('ul', { class: 'stack tight', id: 'lost-files' }, files.map((f) => h('li', { class: 'row lost-file' }, h('span', null, f.name), link(f, f.name || 'foto.jpg', f, f.name || 'la foto')))) : null, done),
+      foot: [h('button', { type: 'button', class: 'btn', onclick: () => dlg.requestClose() }, 'Cerrar'),
+        text ? h('button', { type: 'button', class: 'btn filled', id: 'lost-copy', onclick: async () => { taken.add('text'); try { await navigator.clipboard.writeText(text); done.textContent = 'Copiado.'; } catch { $('lost-text').select(); done.textContent = 'Selecciónalo y cópialo a mano.'; } } }, icon('content_copy'), 'Copiar') : null] };
+    },
+  });
+  api.el.addEventListener('close', () => { for (const u of urls) URL.revokeObjectURL(u); forget?.(); });
 }
 
 /** «Salir» with something unsaved on this device: what it is, and that leaving wipes it. Nothing goes without a yes. */
 export function openLeaving(lines, leave) {
   openDialog({
-    title: 'Tienes cosas sin guardar', key: 'leaving',
+    title: 'Tienes cosas sin guardar', key: 'leaving', pid: '',
     build: (api) => ({
       body: h('div', { class: 'stack' },
         h('p', null, 'En este dispositivo hay cosas que aún no has guardado en el cuaderno:'),
@@ -984,11 +1150,12 @@ export function openLeaving(lines, leave) {
 export function openAccount() {
   const me = U.me || {};
   openDialog({
-    title: 'Tu cuenta', key: 'account',
+    title: 'Tu cuenta', key: 'account', pid: '',
     build: (api) => ({
       body: h('div', { class: 'stack' },
         h('p', null, h('b', null, me.name || 'Sin nombre'), h('br'), h('span', { class: 'muted' }, me.email || '')),
-        h('p', { class: 'muted t-small' }, 'Si cambias de móvil u ordenador, entra con el mismo correo y contraseña. Si olvidas la contraseña, pide a quien gestiona el cuaderno que te la cambie.')),
+        me.id ? h('p', { class: 't-small' }, 'Tu código: ', h('span', { class: 'member-code' }, memberCode(me.id)), '. Sirve para distinguirte de otra persona con tu mismo nombre.') : null,
+        h('p', { class: 'muted t-small' }, 'Si cambias de móvil u ordenador, entra de la misma forma que en este. Si olvidas la contraseña, pide a quien gestiona el cuaderno que te la cambie.')),
       foot: [
         h('button', { type: 'button', class: 'btn', onclick: () => api.close() }, 'Cerrar'),
         h('button', { type: 'button', class: 'btn tonal', id: 'account-out', onclick: () => actions.signOut() }, icon('logout'), 'Salir'),

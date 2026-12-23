@@ -1,8 +1,8 @@
 // The four destinations and the pieces they share. Every function returns DOM nodes.
 
 import { h, icon, field, fmtDate, fmtDateTime, relDay, dayParts, ageFrom, initials, num, todayISO } from './dom.js';
-import { S, later, laterText, pendingFor, profile, profilesSorted, ficha, fichaVersions, entriesOf, analysesOf, testsOf, labSeries, pniOf, byText, voiceOf, unheardClips } from './store.js';
-import { U, actions, assetUrl, busy, drafts } from './core.js';
+import { S, later, laterText, pendingFor, profile, hidden, seenBy, labelOf, profilesSorted, ficha, fichaVersions, entriesOf, analysesOf, testsOf, labSeries, pniOf, byText, voiceOf, unheardClips } from './store.js';
+import { U, actions, assetUrl, working, drafts } from './core.js';
 import { fmtWhen } from './when.js';
 import { withVoice, canVoice, storedClips, clipsOf } from './audio.js';
 import { pniCount, pniTotal } from './pni.js';
@@ -41,10 +41,10 @@ function pendingNotice(pid) {
 // After a run of automatic valoraciones in the Claude notebook: all of them, the most urgent first, until closed.
 function batchNotice() {
   const b = U.batchNotice;
-  if (!b) return null;
+  if (!b || !b.items.some((it) => !hidden(it.pid))) return null;
   return h('section', { class: 'notice batch', id: 'batch-note', 'aria-labelledby': 'batch-title' }, icon('auto_awesome'), h('div', { class: 'stack tight' },
-    h('strong', { id: 'batch-title' }, `Claude ha hecho ${b.count} valoraciones`),
-    h('ul', { class: 'batch-list' }, b.items.map((it) => {
+    h('strong', { id: 'batch-title' }, `Claude ha hecho ${b.items.filter((it) => !hidden(it.pid)).length === 1 ? '1 valoración' : b.items.filter((it) => !hidden(it.pid)).length + ' valoraciones'}`),
+    h('ul', { class: 'batch-list' }, b.items.filter((it) => !hidden(it.pid)).map((it) => {
       const u = URGENCY[it.urgencia] || URGENCY.rutina;
       return h('li', null, h('button', { type: 'button', class: 'btn small', 'data-fk': 'batch-' + it.pid, onclick: () => actions.selectPerson(it.pid) },
         h('span', { class: `pill ${u.pill} plain` }, u.short), profile(it.pid)?.name || 'Sin nombre'));
@@ -58,7 +58,7 @@ function urgencyOf(pid) {
   return u === 'urgente' || u === 'pronto' ? u : '';
 }
 // A button that starts a job: it stays focusable while Claude is busy and app.js keeps its state in step.
-const lock = () => ({ 'data-lock': '', 'aria-disabled': busy() ? 'true' : null });
+const lock = () => ({ 'data-lock': '', 'aria-disabled': working() ? 'true' : null });
 
 /**
  * Who wrote it, as a node. What came from the Claude notebook carries the Claude mark (an icon in a tonal chip), which
@@ -81,7 +81,7 @@ export function renderPeople() {
       return h('button', {
         type: 'button', class: 'person', 'aria-pressed': String(p.id === U.pid), style: `--h:${p.hue ?? 250}`, 'data-fk': 'p-' + p.id,
         onclick: () => actions.selectPerson(p.id),
-      }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)), h('bdi', { class: 'nm' }, p.name),
+      }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)), h('bdi', { class: 'nm' }, labelOf(p)),
         urg ? h('span', { class: 'udot ' + urg, title: URGENCY[urg].short }, h('span', { class: 'sr-only' }, `: ${URGENCY[urg].short.toLowerCase()}`)) : null);
     }),
     S.canWrite && h('button', { type: 'button', class: 'person add', id: 'person-add', onclick: () => actions.openPerson() }, icon('person_add'), h('span', { class: 'nm' }, 'Añadir persona')),
@@ -92,15 +92,17 @@ export function renderPeople() {
 export function renderJob() {
   const job = U.job;
   if (!job) return null;
-  const who = profile(job.pid)?.name;
+  // Work on a notebook that is not shared with whoever is here is not told: it would say that somebody has just written.
+  const who = job.hush ? '' : profile(job.pid)?.name, queue = U.queue.filter((q) => !hidden(q.pid)).length;
+  if (job.hush && !job.error) return queue ? [h('strong', null, 'Claude lo valorará en cuanto termine lo que tiene entre manos')] : null;
   const waiting = [
-    U.queue.length ? h('p', { class: 't-small' }, U.queue.length === 1 ? 'Hay 1 cosa más en espera: irá después.' : `Hay ${U.queue.length} cosas más en espera: irán después, una a una.`) : null,
+    queue ? h('p', { class: 't-small' }, queue === 1 ? 'Hay 1 cosa más en espera: irá después.' : `Hay ${queue} cosas más en espera: irán después, una a una.`) : null,
     U.failed.length ? h('p', { class: 't-small' }, U.failed.length === 1 ? '1 cosa no se ha podido hacer; te diré por qué al terminar.' : `${U.failed.length} cosas no se han podido hacer; te diré por qué al terminar.`) : null,
   ];
   if (job.error) {
     return [
       h('div', { class: 'row' },
-        h('div', { role: 'alert', class: 'job-err' }, h('span', { class: 't-small' }, `No se ha podido completar: ${job.title.toLowerCase()}` + (who ? ` · ${who}` : '')), h('strong', null, job.error)),
+        h('div', { role: 'alert', class: 'job-err' }, h('span', { class: 't-small' }, job.hush ? 'Una valoración no se ha podido completar' : `No se ha podido completar: ${job.title.toLowerCase()}` + (who ? ` · ${who}` : '')), h('strong', null, job.error)),
         h('div', { class: 'row', style: 'flex:none' },
           job.task && h('button', { type: 'button', class: 'btn small', id: 'job-retry', onclick: () => actions.retryJob() }, 'Reintentar'),
           h('button', { type: 'button', class: 'btn small', id: 'job-close', onclick: () => actions.dismissJob() }, 'Cerrar'))),
@@ -131,10 +133,10 @@ function statusNotices() {
 }
 
 // ---------- Welcome (no people yet) ----------
-export function personFields(prefix) {
+export function personFields(prefix, name = '') {
   return [
     field(prefix + '-name', 'Nombre',
-      h('input', { class: 'input', id: prefix + '-name', type: 'text', maxlength: '40', autocomplete: 'off', placeholder: 'Por ejemplo, Marta', 'aria-required': 'true', 'data-guard': '' })),
+      h('input', { class: 'input', id: prefix + '-name', type: 'text', maxlength: '40', autocomplete: 'off', placeholder: 'Por ejemplo, Marta', value: name, 'aria-required': 'true', 'data-guard': '' })),
     h('fieldset', { class: 'field', style: 'border:0;padding:0;margin:0' },
       h('legend', { class: 'lbl', style: 'padding:0;margin-bottom:6px;font-weight:700;font-size:.875rem' }, 'Color de su cuaderno'),
       h('div', { class: 'hues' }, HUES.map((hue, i) => h('label', { style: `--h:${hue}` },
@@ -143,6 +145,19 @@ export function personFields(prefix) {
   ];
 }
 
+/** Who sees a notebook, in a few words. */
+export function seenText(pid) {
+  const s = seenBy(pid);
+  if (!s) return '';
+  const n = s.rest.length;
+  if (!s.mine) return s.owner ? `Es de ${s.owner.name}${n > 1 ? ` · lo veis ${n + 1}` : ''}` : 'Quien lo creó no tiene acceso ahora';
+  return !n ? (s.away.length ? 'Ahora solo lo ves tú' : 'Solo lo ves tú') : n === 1 ? `Lo veis tú y ${s.rest[0].name}` : `Lo veis tú y ${n} personas más`;
+}
+
+/** The one limit of «only who you choose», said wherever that is promised. */
+export const limitNote = () => h('p', { class: 't-small muted limit' }, 'La base de datos es de quien gestiona el cuaderno: su página no le enseña lo que no compartes, pero técnicamente podría llegar a ello. ',
+  h('button', { type: 'button', class: 'linklike', onclick: () => document.getElementById('btn-privacy')?.click() }, 'Más sobre la privacidad'));
+
 function nextHueIndex() {
   const used = new Set(S.profiles.map((p) => p.hue));
   const i = HUES.findIndex((x) => !used.has(x));
@@ -150,20 +165,25 @@ function nextHueIndex() {
 }
 
 export function viewWelcome() {
+  const mine = S.mode === 'web';
   const form = h('form', { class: 'card stack', id: 'first-form', novalidate: true, onsubmit: (e) => { e.preventDefault(); actions.submitPerson('first'); } },
-    h('h2', { class: 't-title' }, 'Empieza por la primera persona'),
-    personFields('first'),
-    h('div', null, h('button', { type: 'submit', class: 'btn filled', id: 'first-save' }, icon('person_add'), 'Crear su cuaderno')));
+    h('h2', { class: 't-title' }, mine ? 'Crea tu cuaderno' : 'Empieza por la primera persona'),
+    mine ? h('p', { class: 'muted' }, 'Solo lo verás tú, hasta que lo compartas con quien quieras. Si alguien ya ha hecho el tuyo, pídele que lo comparta contigo y aparecerá aquí.') : null,
+    mine ? limitNote() : null,
+    personFields('first', mine ? String(U.me?.name || '').split(' ')[0] : ''),
+    h('div', null, h('button', { type: 'submit', class: 'btn filled', id: 'first-save' }, icon('person_add'), mine ? 'Crear mi cuaderno' : 'Crear su cuaderno')));
   return h('section', { class: 'view welcome anim' },
     h('header', { class: 'hero' },
       h('h1', { class: 't-display' }, 'La salud de casa, anotada y con fecha'),
-      h('p', { class: 'prose muted' }, 'Un cuaderno privado para tu familia. Cada persona guarda sus antecedentes, sus síntomas y sus analíticas, y recibe una valoración orientativa cuando la pide.')),
+      h('p', { class: 'prose muted' }, 'Un cuaderno privado para cada persona: guarda sus antecedentes, sus síntomas y sus analíticas, y recibe una valoración orientativa cuando la pide.')),
     statusNotices(),
+    unsavedCard(),
+    mine && S.canWrite ? form : null,
     h('ol', { class: 'how' },
       h('li', null, h('b', null, 'Cuenta los antecedentes'), h('span', null, 'Enfermedades, operaciones, medicación y lo que haya en la familia.')),
       h('li', null, h('b', null, 'Anota y sube'), h('span', null, 'Síntomas, analíticas en PDF o foto, tensión, peso, notas. Todo queda fechado y nada se borra.')),
       h('li', null, h('b', null, 'Pide una valoración'), h('span', null, 'Posibles causas, pruebas que conviene pedir y señales para ir a urgencias.'))),
-    S.canWrite ? form : null);
+    !mine && S.canWrite ? form : null);
 }
 
 // ---------- Valoración (assessment) ----------
@@ -437,14 +457,14 @@ function pniState(pid) {
 // ---------- Resumen ----------
 // What was written or recorded on this device and never saved: said here, where everyone lands, with the way back.
 function unsavedCard() {
-  const list = S.canWrite ? actions.unsaved() : [];
+  const list = S.canWrite && S.status === 'ready' ? actions.unsaved() : [];
   if (!list.length) return null;
   const many = S.profiles.length > 1;
   return h('section', { class: 'card notice-card', id: 'unsaved', 'aria-labelledby': 'unsaved-t' },
     h('h2', { class: 't-title', id: 'unsaved-t' }, icon('edit_note'), list.length === 1 ? 'Tienes algo sin guardar' : `Tienes ${list.length} cosas sin guardar`),
-    h('p', { class: 't-small muted' }, 'Está solo en este dispositivo: ábrelo y guárdalo para que quede en el cuaderno.'),
+    h('p', { class: 't-small muted' }, list.every((x) => !x.pid) ? 'Está solo en este dispositivo: ábrelo para copiarlo o descargarlo.' : 'Está solo en este dispositivo: ábrelo y guárdalo para que quede en el cuaderno.'),
     h('ul', { class: 'todo-list' }, list.map((x, i) => h('li', null,
-      h('span', null, h('b', null, x.label), many ? ` · ${profile(x.pid)?.name}` : '', h('span', { class: 't-small muted' }, ` · ${x.detail}`)),
+      h('span', null, h('b', null, x.label), many && x.pid ? ` · ${profile(x.pid)?.name}` : '', h('span', { class: 't-small muted' }, ` · ${x.detail}`)),
       h('button', { type: 'button', class: 'btn small tonal', 'data-fk': 'unsaved-' + i, onclick: x.open }, 'Abrir')))));
 }
 // Audios kept in the notebook that nobody has put into words, wherever they are: each can be done from here.
@@ -498,6 +518,9 @@ export function viewResumen(pid, anim) {
         age != null && h('span', null, `${age} años`),
         f ? h('span', null, `Ficha del ${fmtDate(f.savedAt)}`) : h('span', null, 'Ficha sin rellenar'),
         first && h('span', null, `${entries.length} entrada${entries.length === 1 ? '' : 's'} desde ${first.prec === 'month' || first.prec === 'year' ? fmtWhen(first.date, first.prec) : 'el ' + fmtDate(first.date)}`)),
+      S.noPeople ? h('div', { id: 'who-unknown', class: 'row' }, h('span', { class: 't-small muted' }, 'Ahora no se puede leer quién ve este cuaderno. No ha cambiado nada.'), h('button', { type: 'button', class: 'btn small', onclick: () => actions.refreshNames() }, 'Reintentar')) : null,
+      seenText(pid) ? h('div', null, h('button', { type: 'button', class: 'chip-btn seen', id: 'who-sees', 'aria-haspopup': 'dialog', onclick: () => actions.openShare(pid) },
+        icon(seenBy(pid).list.length > 1 ? 'group' : 'lock'), h('span', null, seenText(pid)), h('b', null, seenBy(pid).mine ? 'Compartir' : 'Ver quién'))) : null,
       h('div', { class: 'hero-actions' },
         canAsk() && h('button', { type: 'button', class: 'btn tonal', id: 'ask-now', ...lock(), onclick: () => actions.requestAnalysis(pid, '') }, icon('auto_awesome'), 'Pedir valoración'),
         (entries.length || f) ? h('button', { type: 'button', class: 'btn', id: 'copy-report', onclick: () => actions.copyReport(pid) }, icon('content_copy'), 'Copiar informe para el médico') : null)),

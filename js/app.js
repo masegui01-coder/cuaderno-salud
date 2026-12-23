@@ -4,15 +4,16 @@ import { h, icon, $, snackbar, installRipple, copyText, todayISO, keepFocus, set
 import {
   S, initStore, reconnect, profile, profilesSorted, ficha, entriesOf, entry, addendaOf, analysesOf, testsOf,
   addProfile, saveFicha, freshen, fichaVersions, fichaWhole, fichaOwed, unheardClips, addEntry, updateEntry, addAnalysis, addTests, addAddendum, setTestStatus, writeErrorCopy, norm,
-  later, laterText, addRequest, openRequests, requestsOf, pendingFor, loadNames, byText, newDocId, addTranscript, unheard, seenIds
+  later, laterText, addRequest, openRequests, requestsOf, pendingFor, loadNames, byText, newDocId, addTranscript, unheard, seenIds, loadPeople, hidden, share, seenBy, unseen
 } from './store.js';
-import { U, VIEWS, actions, busy, sess, drafts, keepWriting, forgetWriting, rememberAsset, setAssetLoader } from './core.js';
-import { connectOwner, connectWeb, signOut, checkAccess } from './connect.js';
+import { U, VIEWS, actions, busy, working, sess, drafts, keepWriting, forgetWriting, rememberAsset, setAssetLoader } from './core.js';
+import { connectOwner, connectWeb, signOut, checkAccess, chooseAccount } from './connect.js';
 import { renderPeople, renderJob, viewWelcome, viewResumen, viewHistorial, viewValoraciones, viewFicha, readFichaForm, fichaConflict } from './views.js';
-import { setBusy, watchFlags, watchLimits, openAdd, openAnswers, openEntry, openPerson, openPrivacy, openReport, openVersion, openFamily, openAccount, refreshEntryDialogs, showError, openLeaving } from './dialogs.js';
+import { setBusy, watchFlags, watchLimits, openAdd, openAnswers, openEntry, openPerson, openPrivacy, openReport, openVersion, openFamily, openShare, openLostText, openAccount, refreshEntryDialogs, refreshShare, showError, openLeaving } from './dialogs.js';
 import { prepareFiles, storedBlobs, MAX_PAGES } from './files.js';
 import { analyze, readDocument, aiErrorCopy, QUESTIONS_MAX } from './ai.js';
-import { FICHA_FIELDS, entryTitle, URGENCY } from './model.js';
+import { FICHA_FIELDS, fieldText, entryTitle, URGENCY } from './model.js';
+import { answerText, questionText } from './pni.js';
 import { openAssistant } from './asistente.js';
 import { openPni } from './cuestionario.js';
 import { guessWhen } from './when.js';
@@ -62,7 +63,7 @@ function mainDeps(p) {
   const mine = (list) => list.filter((d) => d.pid === pid);
   return [
     S.status, S.dead, S.slow, S.canWrite, !!S.sample, !!S.assets, S.capsReady,
-    U.view, pid, U.filter, U.limit, todayISO(), p, S.profiles.length,
+    U.view, pid, U.filter, U.limit, todayISO(), p, S.profiles.length, S.people,
     mine(S.fichas), mine(S.entries), mine(S.analyses), mine(S.tests), mine(S.addenda), !!U.fichaDrafts[pid],
     // what is unsaved on this device shows on the Resumen: it changes with every audio that waits and every draft
     clipsMark(), U.view === 'resumen' ? Object.keys(U.drafts).filter((k) => U.drafts[k]).join() + Object.keys(U.fichaDrafts).join() : '',
@@ -91,6 +92,7 @@ const PROBLEMS = {
   unreachable: ['No se puede llegar a la base de datos', 'Comprueba la conexión a internet y vuelve a intentarlo. Si tienes conexión, puede que el proyecto de Supabase esté en pausa por no usarse en una semana: reactívalo desde su panel (Restore project). Lo guardado sigue a salvo.'],
   noaccess: ['Supabase no deja entrar al cuaderno', 'El conector de Supabase responde, pero no tiene permiso sobre este proyecto. En claude.ai, abre Ajustes → Conectores → Supabase y vuelve a conectarlo con la cuenta donde está el proyecto (y comprueba que js/config.js apunta a ese proyecto).'],
   badreply: ['Respuesta del conector sin entender', 'El conector de Supabase ha contestado algo que el cuaderno no sabe leer, así que no se ha usado. Vuelve a intentarlo; si se repite, desconecta y vuelve a conectar Supabase en Ajustes → Conectores.'],
+  oldrules: ['El cuaderno se está actualizando', 'Falta un paso para que cada cuaderno lo vea solo quien su dueño elige, y hasta entonces no se abre. Vuelve a intentarlo más tarde o avisa a quien lo gestiona. Lo guardado sigue a salvo.'],
   nodb: ['No hay conexión con el cuaderno', 'Comprueba la conexión a internet y vuelve a abrir la página. Lo guardado sigue a salvo.'],
 };
 function problemView(code, detail) {
@@ -103,6 +105,9 @@ function problemView(code, detail) {
 }
 
 function render(force) {
+  if (S.status === 'auth') return;   // a sign-in, waiting or choosing screen owns the page
+  // Somebody else's notebook has just arrived while the first form is being filled in: the form stays until it is left.
+  if (!force && $('first-form') && S.profiles.length && typingInMain()) { deferred = true; return; }
   // Person and theme.
   const people = profilesSorted();
   if (!people.some((p) => p.id === U.pid)) U.pid = people[0]?.id || null;
@@ -130,8 +135,8 @@ function render(force) {
   $('fab').hidden = !p || !S.canWrite;
 
   refreshEntryDialogs();
+  refreshShare();
 
-  if (S.status === 'auth') return;   // a sign-in or waiting screen owns the page
   if (S.status === 'loading') { showBoot(S.slow); return; }
   const deps = mainDeps(p);
   if (!force && sameDeps(deps, last.deps)) return;
@@ -177,7 +182,7 @@ function render(force) {
 function renderJobBar() {
   const bar = $('jobbar');
   const job = U.job;
-  const mark = job ? [job.title, job.at, job.error || '', job.note || '', U.queue.length, U.failed.length, profile(job.pid)?.name || ''].join('|') : '';
+  const mark = job ? [job.title, job.at, job.error || '', job.note || '', U.queue.length, U.queue.filter((q) => !hidden(q.pid)).length, U.failed.length, profile(job.pid)?.name || ''].join('|') : '';
   if (mark !== last.job) {
     last.job = mark;
     const content = renderJob();
@@ -187,7 +192,7 @@ function renderJobBar() {
     else if (bar.contains(document.activeElement)) main.focus({ preventScroll: true });
   }
   // Buttons that start a job stay in place and only change state, so focus is never lost.
-  const locked = busy();
+  const locked = working();
   for (const b of document.querySelectorAll('[data-lock]')) {
     if (locked) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
   }
@@ -235,9 +240,10 @@ actions.submitPerson = async (prefix, dialog) => {
   if (btn.getAttribute('aria-disabled') === 'true') return;
   const input = $(prefix + '-name');
   const name = input.value.trim().replace(/\s+/g, ' ');
+  // (somebody else's notebook with the same name is told apart by its owner's)
   // Names are compared without accents or case; a name with no letters (only emoji, say) is compared as written.
   const key = norm(name);
-  const taken = !!name && S.profiles.some((p) => (key ? norm(p.name) === key : p.name.trim() === name));
+  const taken = !!name && S.profiles.some((p) => (seenBy(p.id)?.mine ?? true) && (key ? norm(p.name) === key : p.name.trim() === name));
   if (setInvalid(prefix + '-name', !name ? 'Escribe un nombre.' : taken ? 'Ya hay un cuaderno con ese nombre. Añade un apellido o un apodo para distinguirlos.' : '')) { input.focus(); return; }
   const hue = Number(document.querySelector(`input[name="${prefix}-hue"]:checked`)?.value || 250);
   btn.setAttribute('aria-disabled', 'true');
@@ -248,7 +254,8 @@ actions.submitPerson = async (prefix, dialog) => {
     store.set('pid', id);
     dialog?.close();
     actions.navigate('ficha');
-    snackbar(`Cuaderno de ${name} creado. Empieza por sus antecedentes.`);
+    await loadPeople().catch(() => {});   // whose it is
+    snackbar(`Cuaderno de ${name} creado. ${S.people ? 'Solo lo ves tú.' : 'Empieza por sus antecedentes.'}`, S.people && S.me ? { label: 'Compartir', run: () => actions.openShare(id) } : null);
   } catch (e) {
     btn.removeAttribute('aria-disabled');
     if (dialog) showError('person-error', writeErrorCopy(e)); else snackbar(writeErrorCopy(e));
@@ -260,9 +267,20 @@ actions.setFilter = (key) => { U.filter = key; U.limit = 150; render(); };
 actions.showMore = () => { U.limit += 150; render(); };
 actions.openAdd = (kind) => { if (U.pid) openAdd(U.pid, kind); };
 actions.openAssistant = (pid) => openAssistant(pid || U.pid);
+actions.changeAccount = async () => {
+  const accounts = (await S.source.members()).filter((m) => m.status === 'aprobado');   // (without a connection it says so where it was asked)
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  if (await chooseAccount(S.source, showScreen, accounts, S.me ? [] : await S.source.noOwner().catch(() => []))) sess.del('noaccount'); else sess.set('noaccount', 1);
+  U.leaving = true; location.reload();
+};
+actions.say = (text) => snackbar(text);
+actions.refreshNames = () => Promise.all([loadNames(), loadPeople().catch(() => {})]);
+actions.openShare = (pid) => openShare(pid || U.pid);
+/** Changes who sees a notebook; the answer from the database is on the page when it resolves. */
+actions.share = async (pid, userId, role) => { await share(pid, userId, role); render(); };
 actions.openPni = (pid) => openPni(pid || U.pid);
 actions.openEntry = (id) => openEntry(id);
-actions.openAnswers = (id) => { if (!busy()) openAnswers(id); };
+actions.openAnswers = (id) => { if (!working()) openAnswers(id); };
 actions.openVersion = (id) => openVersion(id);
 actions.reconnect = () => { reconnect(); snackbar('Conectando otra vez con el cuaderno…'); };
 
@@ -721,7 +739,7 @@ actions.readEntry = (id) => {
 // What is saved while Claude is busy is never dropped: it waits its turn.
 function request(task, quiet) {
   if (busy()) {
-    if (!task.auto) return;   // a second press on «Pedir valoración» while one is under way
+    if (!task.auto && !U.job.hush) return;   // a second press on «Pedir valoración» while one is under way
     if (U.queue.some((q) => q.type === 'reading' && q.entryId && q.entryId === task.entryId) || (U.job.entryId && U.job.entryId === task.entryId && task.type === 'reading')) return;
     // One valoración per person covers everything saved before it runs.
     if (task.type === 'analysis') {
@@ -747,7 +765,7 @@ async function runTests(task) {
   try {
     if (task.analysis) { await addAnalysis(task.analysis, task.aid); task.analysis = null; }
     await addTests(task.pid, task.aid, task.pruebas);
-    snackbar('Valoración guardada');
+    if (!job.hush) snackbar('Valoración guardada');
     endJob(job);
   } catch (e) { endJob(job, { copy: writeErrorCopy(e) }); }
 }
@@ -797,7 +815,7 @@ function summarizeBatch() {
 }
 
 function startJob(job) {
-  U.job = { at: 0, error: null, note: '', ctl: new AbortController(), ...job };
+  U.job = { at: 0, error: null, note: '', ctl: new AbortController(), hush: hidden(job.pid), ...job };
   render();
   return U.job;
 }
@@ -992,6 +1010,8 @@ async function assessNow(job, pid, opts, saveStep) {
     if (box && box.value.trim() === opts.question) box.value = '';
   }
   const u = URGENCY[result.urgencia];
+  // A notebook that is not shared with whoever runs this one: it is valued, and nothing of the result is told here.
+  if (hidden(pid)) return;
   if (job.task?.auto) U.batch.push({ pid, urgencia: result.urgencia });
   const here = U.view === 'resumen' && U.pid === pid;
   const who = profilesSorted().length > 1 ? ` de ${profile(pid)?.name || ''}` : '';
@@ -1022,7 +1042,7 @@ actions.requestAnalysis = async (pid, question) => {
     return;
   }
   if (!S.sample) return;
-  if (busy()) {
+  if (working()) {
     // A double click is ignored; a later press is answered.
     if (Date.now() - startedAt > 800) snackbar('Claude ya está trabajando. Cuando termine podrás pedir otra valoración.');
     return;
@@ -1073,11 +1093,18 @@ function unsaved() {
     if (sess.get('chat.' + p.id)?.qa?.length) add(p.id, 'chat', 'texts');
     if (Object.keys(sess.get('pni.' + p.id)?.answers || {}).length) add(p.id, 'pni', 'texts');
   }
-  return [...found.values()].map((x) => ({
+  // (what was begun in a notebook this account no longer sees cannot be saved there: it can be copied from here)
+  const away = new Set([...Object.keys(U.drafts).map((k) => k.slice(0, k.indexOf('|'))), ...Object.keys(U.fichaDrafts), ...waitingClips().map((w) => w.pid), ...sess.keys('chat.'), ...sess.keys('pni.')].filter((id) => id && unseen(id)));
+  const left = leftIn(away);
+  const gone = left.text || left.clips.length ? [{
+    pid: '', label: 'Algo de un cuaderno que ya no ves', detail: [left.clips.length ? (left.clips.length === 1 ? '1 audio' : `${left.clips.length} audios`) : '', left.text ? 'texto escrito' : ''].filter(Boolean).join(' y '),
+    open: () => openLostText({ said: 'Es de un cuaderno que ya no se comparte contigo.', ...left, forget: () => forgetIn(away) }),
+  }] : [];
+  return [...[...found.values()].filter((x) => S.status !== 'ready' || S.profiles.some((p) => p.id === x.pid)).map((x) => ({
     pid: x.pid, label: x.form[1],
     detail: [x.audios ? (x.audios === 1 ? '1 audio' : `${x.audios} audios`) : '', x.texts ? 'texto escrito' : ''].filter(Boolean).join(' y '),
     open: () => { if (U.pid !== x.pid) actions.selectPerson(x.pid); x.form[2](x.rest, x.pid); },
-  }));
+  })), ...gone];
 }
 actions.unsaved = unsaved;
 
@@ -1168,7 +1195,7 @@ function remindUnsaved() {
   let tries = 0;
   const t = setInterval(async () => {
     if (++tries > 40) { clearInterval(t); return; }
-    if (S.status !== 'ready' || !S.profiles.length) return;
+    if (S.status !== 'ready') return;
     clearInterval(t);
     await recountClips().catch(() => {});
     const n = unsaved().length;
@@ -1244,10 +1271,26 @@ async function connect() {
     sess.set('who', U.me.id);
     try { localStorage.setItem('csf.who', U.me.id); } catch { /* private mode */ }
   }
+  if (S.mode === 'web') S.me = U.me?.id || '';
+  else if (c.source?.people) {
+    // Which notebooks are shown is known before any of them is read.
+    S.source = c.source;
+    try {
+      await loadPeople();
+      if (c.source.manager && !S.me && !sess.get('noaccount')) {
+        const accounts = (await c.source.members()).filter((m) => m.status === 'aprobado');
+        if (accounts.length) {
+          const me = await chooseAccount(c.source, showScreen, accounts, await c.source.noOwner());
+          if (me) { S.me = me; await loadPeople(); } else sess.set('noaccount', 1);
+          S.status = 'loading'; main.replaceChildren(); showBoot(false);
+        }
+      }
+    } catch (e) { c.source = null; c.problem = 'unreachable'; U.problemDetail = String(e?.message || ''); }
+  }
   initStore(schedule, c.source, c.problem);
   // After signing in, focus starts at the page's title rather than nowhere.
   if (fromAuth) settleFocus();
-  if (S.mode === 'web' && c.source) watchAccess();
+  if (S.mode === 'web' && c.source) { loadPeople().catch(() => {}); watchAccess(); }
   loadNames();
   setAssetLoader((id) => (S.assets ? S.assets.get(id) : Promise.reject(new Error('no assets'))));
   accountChip();
@@ -1270,6 +1313,7 @@ let members = [];
 async function watchMembers() {
   const tick = async () => {
     try { members = await S.source.members(); } catch { /* the badge stays as it was */ }
+    loadPeople().catch(() => {});
     const n = members.filter((m) => m.status === 'pendiente').length;
     const b = $('family-badge');
     if (b) { b.hidden = !n; b.textContent = String(n); $('btn-family').setAttribute('aria-label', n ? `Familia: ${n} ${n === 1 ? 'persona espera' : 'personas esperan'} aprobación` : 'Familia'); }
@@ -1279,9 +1323,10 @@ async function watchMembers() {
   setInterval(() => { if (!document.hidden) tick(); }, 60000);
 }
 actions.members = () => members;
-actions.refreshMembers = async () => { members = await S.source.members(); actions.membersChanged?.(members); loadNames(); return members; };
+actions.refreshMembers = async () => { members = await S.source.members(); actions.membersChanged?.(members); loadNames(); await loadPeople().catch(() => {}); actions.membersChanged?.(members); return members; };
 actions.decide = async (userId, status) => {
   await S.source.decide(userId, status);
+  if (status === 'aprobado') sess.del('noaccount');   // it may be the owner's own
   await actions.refreshMembers();
   const n = members.filter((m) => m.status === 'pendiente').length;
   const b = $('family-badge'); if (b) { b.hidden = !n; b.textContent = String(n); }
@@ -1291,7 +1336,7 @@ actions.signOut = async () => {
   await recountClips().catch(() => {});   // also what another tab of this browser has recorded
   const list = unsaved();
   if (!list.length) { U.leaving = true; signOut(); return; }
-  openLeaving(list.map((x) => `${x.label}${S.profiles.length > 1 ? ` (${profile(x.pid)?.name})` : ''}: ${x.detail}`), () => { U.leaving = true; signOut(); });
+  openLeaving(list.map((x) => `${x.label}${S.profiles.length > 1 && x.pid ? ` (${profile(x.pid)?.name})` : ''}: ${x.detail}`), () => { U.leaving = true; signOut(); });
 };
 actions.closeBatch = () => { U.batchNotice = null; render(true); $('contenido')?.focus({ preventScroll: true }); };
 
@@ -1304,11 +1349,76 @@ function settleFocus(tries = 0) {
 }
 
 // On the family's page: an account whose access is withdrawn stops seeing the notebook, even with the page open.
+/**
+ * What has changed in who sees what, in both pages: what is no longer shared leaves the screen at once (its dialogs and
+ * notices too), and what arrives is said.
+ */
+S.onPeople = (out) => {
+  if (out.lost.length) { if (out.first) whenRead(() => leftBehind(out.lost)); else leftBehind(out.lost); }
+  if (out.gained.length || out.given.length) setTimeout(() => arrived(out), out.lost.length ? 5000 : 0);
+};
+/** What was found out on opening is said once the page is there. */
+async function whenRead(fn) { for (let i = 0; i < 240 && S.status !== 'ready'; i++) await new Promise((r) => setTimeout(r, 250)); if (S.status === 'ready') { await recountClips().catch(() => {}); fn(); } }
+async function arrived({ gained, given, ready }) {
+  const id = given[0] || gained[0].pid, n = given.length + gained.length;
+  await ready;
+  for (let i = 0; i < 120 && !profile(id); i++) await new Promise((r) => setTimeout(r, 250));
+  const name = !unseen(id) && profile(id)?.name;
+  if (!name) return;
+  const see = { label: 'Verlo', run: () => { actions.selectPerson(id); actions.navigate('resumen'); } };
+  snackbar(n > 1 ? `Hay ${n} cuadernos nuevos compartidos contigo.` : given.length ? `El cuaderno de ${name} ahora es tuyo: tú decides quién lo ve.` : `${gained[0].by || 'Alguien'} ha compartido contigo el cuaderno de ${name}.`, n > 1 ? null : see);
+}
+async function leftBehind(lost) {
+  const ids = new Set(lost.map((x) => x.pid));
+  U.batch = U.batch.filter((d) => !ids.has(d.pid));
+  if (U.batchNotice) { U.batchNotice.items = U.batchNotice.items.filter((d) => !ids.has(d.pid)); if (U.batchNotice.items.length < 2) U.batchNotice = null; }
+  const open = [...document.querySelectorAll('dialog[open]')].filter((d) => ids.has(d.dataset.pid));
+  // What was being written there can no longer be saved there: it is the writer's own, so it is handed back.
+  const boxes = [...open.flatMap((d) => [...d.querySelectorAll('textarea:not([readonly])')]), ...(ids.has(U.pid) ? main.querySelectorAll('textarea') : [])]
+    .filter((el) => el.value.trim() && el.value !== el.defaultValue).map((el) => el.value.trim());
+  const files = open.flatMap((d) => d.pendingFiles?.() || []);
+  // A recording under way is ended first, so that what has been said is kept; everything else goes at once.
+  const live = open.filter((d) => d.handOver);
+  for (const d of open) if (!live.includes(d)) d.close();
+  render(true);
+  for (const d of live) { await d.handOver().catch(() => {}); d.close(); }
+  const left = { ...leftIn(ids, boxes, lost.length > 1 ? new Map(lost.map((x) => [x.pid, x.name])) : null), files };
+  const one = lost.length === 1 && lost[0].name ? lost[0].name : '';
+  const said = lost.every((x) => x.own) ? `Ya no ves el cuaderno${one ? ` de ${one}` : ''}.` : one ? `El cuaderno de ${one} ya no se comparte contigo.` : lost.length === 1 ? 'Un cuaderno que veías ya no se comparte contigo.' : 'Hay cuadernos que ya no se comparten contigo.';
+  if (left.text || left.clips.length || files.length) openLostText({ said, ...left, forget: () => forgetIn(ids) });
+  else { forgetIn(ids); snackbar(said); }
+}
+/** Everything written or recorded on this device for those notebooks and never saved: { text, clips }. */
+function leftIn(ids, extra = [], names = null) {
+  const parts = [];
+  for (const id of ids) {
+    const out = [], nums = [];
+    for (const [k, v] of Object.entries(U.drafts)) {
+      const t = String(v || '').trim();
+      if (!t || !k.startsWith(id + '|') || t.startsWith('{')) continue;   // (the choices of a form are not text)
+      if (/^[\d.,]+$/.test(t)) nums.push(t); else out.push(t);
+    }
+    if (nums.length) out.push(`Medición: ${nums.join(' / ')}`);
+    const f = U.fichaDrafts[id];
+    if (f?.data) for (const c of changedFields(f.base || {}, f.data)) { const field = FICHA_FIELDS.find((x) => x.id === c); out.push(`${field.label}: ${fieldText(field, f.data[c]) || '(en blanco)'}`); }
+    const chat = sess.get('chat.' + id);
+    for (const x of Array.isArray(chat?.qa) ? chat.qa : []) out.push(`${x.q}\n${x.a}`);
+    if (String(chat?.typed || '').trim()) out.push(String(chat.typed).trim());
+    for (const [q, v] of Object.entries(sess.get('pni.' + id)?.answers || {})) if (answerText(q, v)) out.push(`${questionText(q)}${/\?$/.test(questionText(q)) ? '\n' : ': '}${answerText(q, v)}`);
+    if (out.length) parts.push((names?.get(id) ? `${names.get(id)}\n` : '') + out.join('\n\n'));
+  }
+  for (const t of extra) if (!parts.some((x) => x.includes(t))) parts.push(t);
+  return { text: parts.join('\n\n'), clips: waitingClips().filter((w) => ids.has(w.pid) && !w.key.startsWith('late-')).flatMap((w) => w.clips) };
+}
+function forgetIn(ids) {
+  for (const id of ids) { drafts.clear(id, ''); delete U.fichaDrafts[id]; delete U.fichaBase[id]; for (const k of ['chat.', 'pni.']) sess.del(k + id); dropClips(id, ''); }
+  keepWriting(); schedule();
+}
 function watchAccess() {
   const check = async () => {
     const st = await checkAccess().catch(() => 'error');
-    if (st === 'pendiente' || st === 'rechazado') { U.leaving = true; location.reload(); }
-    else if (st === 'aprobado') loadNames();
+    if (st === 'pendiente' || st === 'rechazado' || st === 'out') { U.leaving = true; location.reload(); }
+    else if (st === 'aprobado') { loadNames(); loadPeople().catch(() => {}); }
   };
   actions.checkAccess = check;
   S.onDenied = () => check();
@@ -1321,7 +1431,7 @@ actions.openAccount = () => openAccount();
 const handled = new Set();
 function processPending() {
   if (S.mode !== 'owner' || !S.sample || !S.canWrite || S.status !== 'ready' || !S.confirmed || window.__NO_AUTO) return;
-  for (const p of profilesSorted()) {
+  for (const p of [...profilesSorted(), ...S.others]) {
     const { unread, fresh, requests } = pendingFor(p.id);
     for (const e of unread) {
       if (handled.has('r:' + e.id)) continue;

@@ -735,6 +735,21 @@ html:has(.savebar.dirty) { scroll-padding-bottom: min(9rem, 30vh); }
 .seg-btn { min-height: 48px; padding: 8px 18px; border: 0; border-left: 1px solid var(--outline); background: transparent; font-weight: 500; color: var(--on-surface); }
 .seg-btn:first-child { border-left: 0; }
 .seg-btn[aria-pressed="true"] { background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 700; }
+/* Google's own colours and mark, as Google asks for its button, in light and dark. */
+.btn.google { width: 100%; background: #fff; color: #1f1f1f; border-color: #747775; font-weight: 500; gap: 12px; }
+.btn.google svg { flex: none; width: 1.25em; height: 1.25em; }
+/* The title takes the focus so that no keyboard covers the button: it is not something to press, so it is not outlined. */
+.auth h1:focus { outline: none; }
+.btn.google:hover { background: #f3f5f8; }
+.btn.google[aria-disabled="true"] { background: var(--surface-high); color: var(--on-surface-variant); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .btn.google:not([aria-disabled="true"]) { background: #131314; color: #e3e3e3; border-color: #8e918f; }
+  :root:not([data-theme="light"]) .btn.google:not([aria-disabled="true"]):hover { background: #24262a; }
+}
+:root[data-theme="dark"] .btn.google:not([aria-disabled="true"]) { background: #131314; color: #e3e3e3; border-color: #8e918f; }
+:root[data-theme="dark"] .btn.google:not([aria-disabled="true"]):hover { background: #24262a; }
+.or { display: flex; align-items: center; gap: 12px; color: var(--on-surface-variant); }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--outline-variant); }
 .auth-err { color: var(--error); font-weight: 500; min-height: 0; }
 .auth-err:empty { display: none; }
 .chip-btn .badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--r-full); background: var(--error); color: var(--on-error); font: 700 .75rem/20px var(--font-body); text-align: center; }
@@ -754,7 +769,7 @@ html:has(.savebar.dirty) { scroll-padding-bottom: min(9rem, 30vh); }
 }
 .member-act .btn:not(.filled):first-child { margin-left: -16px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
-.member-code { font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: .08em; }
+.member-code { white-space: nowrap; font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: .08em; }
 .code-card { display: grid; gap: 4px; padding: 16px 20px; }
 .code-card .member-code { font-size: 1.75rem; line-height: 1.2; color: var(--primary); }
 .member-who:focus-visible { outline: 3px solid var(--primary); outline-offset: 4px; border-radius: 4px; }
@@ -1077,3 +1092,26 @@ dialog[data-key="voz"] .dlg-foot .btn { flex: 1 1 auto; }
 .big-text .picked li { flex-wrap: wrap; }
 .big-text .picked li span.name { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
 .big-text .picked li .icon-btn { margin-left: auto; }
+
+/* ---------- Who sees a notebook ---------- */
+.chip-btn.seen { min-height: 48px; padding: 6px 16px 6px 12px; text-align: start; max-width: 100%; flex-wrap: wrap; border-radius: var(--r-xl); }
+.chip-btn.seen > span:not(.ms) { overflow-wrap: anywhere; min-width: 0; }
+.chip-btn.seen b { color: var(--primary); }
+.share-said { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--primary); }
+.share-said:empty { display: none; }
+#share-said:empty { display: flex; margin-top: -16px; }   /* (always there, so what it says later is read out) */
+#family-body .orphan > p { grid-column: 1 / -1; margin: 0; }
+#family-body .orphan > p:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; border-radius: 4px; }
+.lost-file > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#family-body .orphan .btn:first-child, #choose .member-act .btn:first-child { margin-left: 0; }
+.linklike { padding: 4px 0; margin: -8px 0; border: 0; background: none; color: var(--primary); font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; min-height: 48px; }
+.linklike:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+#choose .member, #family-body .member { background: var(--surface-high); }
+#family-body .member-confirm { background: var(--surface-low); }
+#share-body .member { background: var(--surface-high); min-height: 64px; }
+#share-body .member-confirm { background: var(--surface-low); }
+#share-body .member.one .member-act { grid-column: 2; }
+/* Text buttons line up with the name above them, also when they wrap. */
+#share-body .member:not(.one) > .member-act { margin-left: -16px; }
+#share-body .member-act .btn:first-child, #share-body .member.one .member-act .btn { margin-left: 0; }
+#share-body [tabindex="-1"]:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; border-radius: 4px; }
