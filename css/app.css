@@ -1115,3 +1115,5 @@ dialog[data-key="voz"] .dlg-foot .btn { flex: 1 1 auto; }
 #share-body .member:not(.one) > .member-act { margin-left: -16px; }
 #share-body .member-act .btn:first-child, #share-body .member.one .member-act .btn { margin-left: 0; }
 #share-body [tabindex="-1"]:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; border-radius: 4px; }
+.member .relinked { grid-column: 1 / -1; padding: 10px 12px; border-radius: var(--r-m); background: var(--surface-low); }
+#mine-code { font-size: 1.75rem; }

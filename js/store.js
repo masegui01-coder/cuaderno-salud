@@ -356,7 +356,8 @@ const oldestFirst = (k) => (a, b) => (!a[k] - !b[k]) || (a[k] || '').localeCompa
 export const profile = (pid) => S.profiles.find((p) => p.id === pid) || S.others.find((p) => p.id === pid) || null;
 /** A notebook this page works on but does not show. */
 export const hidden = (pid) => S.others.some((p) => p.id === pid);
-export const profilesSorted = () => [...S.profiles].sort(oldestFirst('createdAt'));
+/** One's own notebooks first (the page opens on the first), then those others share; each group, oldest first. */
+export const profilesSorted = () => { const own = (p) => (S.me && S.people ? S.people.get(p.id)?.some((x) => x.id === S.me && x.role === 'dueno') || made.has(p.id) : true); return [...S.profiles].sort((a, b) => !own(a) - !own(b) || oldestFirst('createdAt')(a, b)); };
 export const fichaVersions = (pid) => S.fichas.filter((f) => f.pid === pid).sort((a, b) => (b.savedAt || '').localeCompare(a.savedAt || ''));
 export const ficha = (pid) => fichaVersions(pid)[0] || null;
 /** The latest ficha for reading: with whatever a version saved in the same instant added, even if no one has opened the ficha since. */

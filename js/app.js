@@ -7,7 +7,7 @@ import {
   later, laterText, addRequest, openRequests, requestsOf, pendingFor, loadNames, byText, newDocId, addTranscript, unheard, seenIds, loadPeople, hidden, share, seenBy, unseen
 } from './store.js';
 import { U, VIEWS, actions, busy, working, sess, drafts, keepWriting, forgetWriting, rememberAsset, setAssetLoader } from './core.js';
-import { connectOwner, connectWeb, signOut, checkAccess, chooseAccount } from './connect.js';
+import { connectOwner, connectWeb, signOut, checkAccess, chooseAccount, approveMine } from './connect.js';
 import { renderPeople, renderJob, viewWelcome, viewResumen, viewHistorial, viewValoraciones, viewFicha, readFichaForm, fichaConflict } from './views.js';
 import { setBusy, watchFlags, watchLimits, openAdd, openAnswers, openEntry, openPerson, openPrivacy, openReport, openVersion, openFamily, openShare, openLostText, openAccount, refreshEntryDialogs, refreshShare, showError, openLeaving } from './dialogs.js';
 import { prepareFiles, storedBlobs, MAX_PAGES } from './files.js';
@@ -104,20 +104,25 @@ function problemView(code, detail) {
     h('div', null, h('button', { type: 'button', class: 'btn tonal', id: 'problem-retry', onclick: () => location.reload() }, icon('refresh'), 'Volver a intentarlo')));
 }
 
+/** The family's page, just opened: it is not known yet which notebooks are one's own. It is not waited for long. */
+const whoseSoon = () => S.mode === 'web' && !!S.source?.people && !S.people && !S.noPeople && !U.whoseLate && ['loading', 'ready'].includes(S.status);
+
 function render(force) {
   if (S.status === 'auth') return;   // a sign-in, waiting or choosing screen owns the page
   // Somebody else's notebook has just arrived while the first form is being filled in: the form stays until it is left.
   if (!force && $('first-form') && S.profiles.length && typingInMain()) { deferred = true; return; }
   // Person and theme.
-  const people = profilesSorted();
-  if (!people.some((p) => p.id === U.pid)) U.pid = people[0]?.id || null;
-  const p = profile(U.pid);
+  // (whose each notebook is comes first: the page opens on one's own, never on somebody else's)
+  const soon = whoseSoon();
+  const people = soon ? [] : profilesSorted();
+  if (!soon && !people.some((p) => p.id === U.pid)) U.pid = people[0]?.id || null;
+  const p = soon ? null : profile(U.pid);
   document.documentElement.style.setProperty('--hue', String(p?.hue ?? 250));
   document.body.dataset.view = p ? U.view : 'inicio';
   const title = p ? `${VIEW_NAMES[U.view]} · ${p.name} — ${APP}` : APP;
   if (document.title !== title) document.title = title;
 
-  const peopleDeps = [S.profiles, U.pid, S.canWrite, S.analyses];
+  const peopleDeps = [S.profiles, people.map((x) => x.id).join(), U.pid, S.canWrite, S.analyses];
   if (!sameDeps(peopleDeps, last.people)) {
     keepFocus($('people'), () => $('people').replaceChildren(...renderPeople().filter(Boolean)), main);
     last.people = peopleDeps;
@@ -131,13 +136,13 @@ function render(force) {
     if (link.dataset.view === U.view) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   }
   $('nav').hidden = !p;
-  document.querySelector('.shell').classList.toggle('no-nav', !p && S.status !== 'loading');   // while it opens, the room for the rail is kept
+  document.querySelector('.shell').classList.toggle('no-nav', !p && S.status !== 'loading' && !soon);   // while it opens, the room for the rail is kept
   $('fab').hidden = !p || !S.canWrite;
 
   refreshEntryDialogs();
   refreshShare();
 
-  if (S.status === 'loading') { showBoot(S.slow); return; }
+  if (S.status === 'loading' || soon) { showBoot(S.slow); return; }
   const deps = mainDeps(p);
   if (!force && sameDeps(deps, last.deps)) return;
   // A field the person is typing in is never rebuilt under them.
@@ -182,14 +187,14 @@ function render(force) {
 function renderJobBar() {
   const bar = $('jobbar');
   const job = U.job;
-  const mark = job ? [job.title, job.at, job.error || '', job.note || '', U.queue.length, U.queue.filter((q) => !hidden(q.pid)).length, U.failed.length, profile(job.pid)?.name || ''].join('|') : '';
+  const mark = job ? [job.hush, job.title, job.at, job.error || '', job.note || '', U.queue.length, U.queue.filter((q) => !hidden(q.pid)).length, U.failed.length, profile(job.pid)?.name || ''].join('|') : '';
   if (mark !== last.job) {
     last.job = mark;
     const content = renderJob();
     bar.hidden = !content;
     bar.classList.toggle('err', !!job?.error);
     if (content) keepFocus(bar, () => bar.replaceChildren(...content.filter(Boolean)), main);
-    else if (bar.contains(document.activeElement)) main.focus({ preventScroll: true });
+    else { if (bar.contains(document.activeElement)) main.focus({ preventScroll: true }); bar.replaceChildren(); }
   }
   // Buttons that start a job stay in place and only change state, so focus is never lost.
   const locked = working();
@@ -1278,8 +1283,12 @@ async function connect() {
     try {
       await loadPeople();
       if (c.source.manager && !S.me && !sess.get('noaccount')) {
-        const accounts = (await c.source.members()).filter((m) => m.status === 'aprobado');
-        if (accounts.length) {
+        const all = await c.source.members(), accounts = all.filter((m) => m.status === 'aprobado'), mine = all.find((m) => m.manager && m.status === 'pendiente');
+        if (mine) {   // one's own account came through Google: it is approved here, no other is chosen
+          const me = await approveMine(c.source, showScreen, mine);
+          if (me) { S.me = me; await loadPeople(); } else sess.set('noaccount', 1);
+          S.status = 'loading'; main.replaceChildren(); showBoot(false);
+        } else if (accounts.length) {
           const me = await chooseAccount(c.source, showScreen, accounts, await c.source.noOwner());
           if (me) { S.me = me; await loadPeople(); } else sess.set('noaccount', 1);
           S.status = 'loading'; main.replaceChildren(); showBoot(false);
@@ -1290,7 +1299,7 @@ async function connect() {
   initStore(schedule, c.source, c.problem);
   // After signing in, focus starts at the page's title rather than nowhere.
   if (fromAuth) settleFocus();
-  if (S.mode === 'web' && c.source) { loadPeople().catch(() => {}); watchAccess(); }
+  if (S.mode === 'web' && c.source) { loadPeople().catch(() => {}); setTimeout(() => { if (!S.people) { U.whoseLate = true; schedule(); } }, 8000); watchAccess(); }
   loadNames();
   setAssetLoader((id) => (S.assets ? S.assets.get(id) : Promise.reject(new Error('no assets'))));
   accountChip();
@@ -1372,6 +1381,8 @@ async function leftBehind(lost) {
   const ids = new Set(lost.map((x) => x.pid));
   U.batch = U.batch.filter((d) => !ids.has(d.pid));
   if (U.batchNotice) { U.batchNotice.items = U.batchNotice.items.filter((d) => !ids.has(d.pid)); if (U.batchNotice.items.length < 2) U.batchNotice = null; }
+  // What Claude is doing with them goes on, but is no longer told here.
+  for (const j of [U.job, ...U.failed]) if (j && ids.has(j.pid)) j.hush = true;
   const open = [...document.querySelectorAll('dialog[open]')].filter((d) => ids.has(d.dataset.pid));
   // What was being written there can no longer be saved there: it is the writer's own, so it is handed back.
   const boxes = [...open.flatMap((d) => [...d.querySelectorAll('textarea:not([readonly])')]), ...(ids.has(U.pid) ? main.querySelectorAll('textarea') : [])]
@@ -1417,7 +1428,7 @@ function forgetIn(ids) {
 function watchAccess() {
   const check = async () => {
     const st = await checkAccess().catch(() => 'error');
-    if (st === 'pendiente' || st === 'rechazado' || st === 'out') { U.leaving = true; location.reload(); }
+    if (st === 'pendiente' || st === 'rechazado' || st === 'out') { U.leaving = true; if (st === 'out') sess.set('ended', 1); location.reload(); }
     else if (st === 'aprobado') { loadNames(); loadPeople().catch(() => {}); }
   };
   actions.checkAccess = check;

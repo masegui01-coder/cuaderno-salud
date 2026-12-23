@@ -1,6 +1,6 @@
 // Modal dialogs: adding to the notebook, reading one entry, a person, privacy.
 
-import { memberCode } from './backend.js';
+import { memberCode, approvalCode } from './backend.js';
 import { h, icon, $, hideSnack, field, setInvalid, focusKey, focusByKey, placeSnack, fmtDate, fmtDateTime, todayISO, nowLocalInput, num, fmtBytes } from './dom.js';
 import { S, later, laterText, profile, seenBy, accountName, ficha, entry, addendaOf, fichaVersions, labSeries, pniOf, norm, byText } from './store.js';
 import { U, actions, assetUrl, busy, drafts } from './core.js';
@@ -21,9 +21,9 @@ let seq = 0;
  * Closing by Escape, the X or «Cancelar» first asks when something typed would be lost:
  * any filled control marked data-guard, or whatever `dirty()` reports.
  */
-export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty, onDiscard, guardText = '¿Descartar lo que has escrito?' }) {
+export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty, onDiscard, guardText = '¿Descartar lo que has escrito?', keepText = 'Seguir escribiendo', dropText = 'Descartar', toTitle }) {
   const id = 'dlg-' + ++seq;
-  const opener = focusKey(document.activeElement);
+  const opener = toTitle ? null : focusKey(document.activeElement);   // (toTitle: what opened it is gone; its namesake now is another notebook's)
   // A message about something earlier would sit over the new dialog's content.
   hideSnack();
   const dlg = h('dialog', { class: 'dlg' + (wide ? ' wide' : ''), 'aria-labelledby': id + '-t' });
@@ -36,13 +36,13 @@ export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty
   const guard = h('div', { class: 'guard', role: 'alert', hidden: true },
     h('strong', null, guardText),
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn tonal small', onclick: () => { guard.hidden = true; (back?.isConnected ? back : body.querySelector('textarea, input, select'))?.focus(); } }, 'Seguir escribiendo'),
-      h('button', { type: 'button', class: 'btn small', onclick: () => { if (saving()) { guard.hidden = true; requestClose(); return; } onDiscard?.(); dlg.close(); } }, 'Descartar')));
+      h('button', { type: 'button', class: 'btn tonal small', onclick: () => { guard.hidden = true; (back?.isConnected ? back : body.querySelector('textarea, input, select'))?.focus(); } }, keepText),
+      h('button', { type: 'button', class: 'btn small', onclick: () => { if (saving()) { guard.hidden = true; requestClose(); return; } onDiscard?.(); dlg.close(); } }, dropText)));
 
   const isDirty = () => !!dirty?.() || [...dlg.querySelectorAll('[data-guard]')].some((el) => el.value.trim() !== el.dataset.guard);
   // While something of this dialog is being saved it stays open: closing it would not stop the save, only hide how it ends.
   const saving = () => !!dlg.querySelector('[data-label][aria-disabled="true"]');
-  const wait = h('p', { class: 'guard-wait', role: 'status', hidden: true }, 'Se está guardando. Espera un momento: enseguida se cierra.');
+  const wait = h('p', { class: 'guard-wait', role: 'status', hidden: true }, 'Se está guardando. Espera un momento a que termine.');
   function requestClose() {
     if (saving()) { wait.hidden = false; setTimeout(() => { wait.hidden = true; }, 4000); return; }
     if (!isDirty()) { dlg.close(); return; }
@@ -79,8 +79,10 @@ export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty
     // The page may have been redrawn while the dialog was open: focus goes back to whatever opened it.
     setTimeout(() => {
       const a = document.activeElement;
-      if (a && a !== document.body && a.isConnected) return;
-      (focusByKey(opener) || $('contenido')).focus({ preventScroll: true });
+      if (!toTitle && a && a !== document.body && a.isConnected) return;
+      const h1 = toTitle && document.querySelector('#contenido h1');
+      if (h1) h1.setAttribute('tabindex', '-1');
+      (h1 || focusByKey(opener) || $('contenido')).focus({ preventScroll: true });
     }, 0);
   });
   dlg.showModal();
@@ -900,7 +902,8 @@ export function openFamily() {
     const row = (m) => {
       const [label, pill] = MEMBER_STATE[m.status] || MEMBER_STATE.pendiente;
       const who = m.name || m.email;
-      const code = memberCode(m.user_id);
+      const code = m.status === 'pendiente' ? approvalCode(m) : memberCode(m.user_id);
+      const again = m.status === 'pendiente' && m.relinked;   // Google came to an account that already existed
       const decide = async (status) => {
         if (busyId) return;
         busyId = m.user_id; errText = ''; confirming = ''; paint();
@@ -926,6 +929,7 @@ export function openFamily() {
           h('span', { class: 't-small muted' }, `${m.email} · desde el ${fmtDate(m.created_at)}`),
           h('span', { class: 't-small' }, 'Código: ', h(m.status === 'pendiente' ? 'strong' : 'span', { class: 'member-code' }, code))),
         h('span', { class: `pill ${pill} plain` }, label),
+        again && !asking ? h('p', { class: 't-small relinked' }, `Esta cuenta ya existía${m.old_name && m.old_name !== m.name ? ` (a nombre de ${m.old_name})` : ''} y ahora ha entrado con Google. Si la apruebas, verá los cuadernos que ya veía. Pídele el código que ve ahora mismo: el que te diera antes no vale.`) : null,
         confirming === 'notme:' + m.user_id
           ? h('div', { class: 'member-confirm', role: 'group', 'aria-label': 'Confirmar: no es mi cuenta' },
             h('p', { class: 't-small', tabindex: '-1', 'data-fk': `nconf-${m.user_id}` }, 'Volverás a elegir cuál es tu cuenta, y aquí verás los cuadernos de la que elijas.'),
@@ -940,7 +944,7 @@ export function openFamily() {
               act('cancel', 'Cancelar', '', null, () => { confirming = ''; focusNext = { fk: `m-${m.user_id}-revoke` }; paint(); })))
           : asking
           ? h('div', { class: 'member-confirm', role: 'group', 'aria-label': `Confirmar la aprobación de ${who}` },
-            h('p', { class: 't-small', id: `conf-${m.user_id}`, tabindex: '-1', 'data-fk': `conf-${m.user_id}` }, `Antes de aprobar, pregunta a ${who} su código: tiene que ser `, h('strong', { class: 'member-code' }, code),
+            h('p', { class: 't-small', id: `conf-${m.user_id}`, tabindex: '-1', 'data-fk': `conf-${m.user_id}` }, again ? `Pregunta a ${m.old_name || who} qué código ve ahora mismo en su pantalla: tiene que ser ` : `Antes de aprobar, pregunta a ${who} su código: tiene que ser `, h('strong', { class: 'member-code' }, code),
               '. Si no coincide, alguien está usando su nombre o su correo.'),
             h('div', { class: 'row member-act' },
               act('aprobado', 'Sí, coincide: aprobar', 'filled', 'check'),
@@ -1030,16 +1034,19 @@ export function openShare(pid) {
     if (busyNow) return;
     busyNow = true; errText = ''; paint();
     try {
-      await actions.share(pid, id, role === 'dejar' ? 'fuera' : role);
+      let late; await Promise.race([actions.share(pid, id, role === 'dejar' ? 'fuera' : role), new Promise((_, no) => { late = setTimeout(() => no({ code: 'unavailable' }), 30000); })]).finally(() => clearTimeout(late));
       if (!seenBy(pid)?.list.some((x) => x.id === S.me)) { dialog?.close(); return; }   // (said by the page, which also hands back what was half written)
       asking = null; focusNext = { fk: 'share-title' };
       busyNow = false; paint(); tell(text);
+      if (!box.isConnected && text) actions.say(text);   // closed meanwhile: the page says it
       return;
     } catch (e) {
-      if (e?.code === 'stale') { asking = null; focusNext = { fk: 'share-title' }; errText = `${text || 'Hecho.'} Está guardado, pero ahora no se puede leer la lista: se pondrá al día en cuanto haya conexión.`; }
+      if (e?.code === 'no_account') { asking = null; focusNext = { fk: 'share-title' }; errText = 'Esa persona ya no tiene acceso a la web, así que no se puede compartir con ella.'; actions.refreshNames?.().then(() => { if (box.isConnected && !busyNow) paint(); }, () => {}); }
+      else if (e?.code === 'stale') { asking = null; focusNext = { fk: 'share-title' }; errText = `${text || 'Hecho.'} Está guardado, pero ahora no se puede leer la lista: se pondrá al día en cuanto haya conexión.`; }
       else errText = e?.code === 'unavailable' ? 'No se ha podido confirmar si se ha guardado. Comprueba la conexión y vuelve a pulsarlo: repetirlo no cambia nada si ya estaba hecho.' : 'No se ha podido cambiar: puede que su dueño lo haya cambiado mientras tanto. Cierra y vuelve a abrirlo.';
     }
     busyNow = false; paint();
+    if (!box.isConnected) actions.say(errText);
   };
   const paint = () => {
     const a = document.activeElement;
@@ -1057,7 +1064,7 @@ export function openShare(pid) {
       return h('div', { class: 'member-confirm', role: 'group', 'aria-label': 'Confirmar' },
         h('p', { class: 't-small', tabindex: '-1', 'data-fk': 'share-ask' }, text),
         h('div', { class: 'row member-act' },
-          h('button', { type: 'button', class: 'btn small filled', id: 'share-yes', 'aria-disabled': busyNow ? 'true' : null, onclick: () => run(id, asking.role, done) }, icon(ico), busyNow ? 'Guardando…' : yes),
+          h('button', { type: 'button', class: 'btn small filled', id: 'share-yes', 'data-label': busyNow ? yes : null, 'aria-disabled': busyNow ? 'true' : null, onclick: () => run(id, asking.role, done) }, icon(ico), busyNow ? 'Guardando…' : yes),
           h('button', { type: 'button', class: 'btn small', 'aria-disabled': busyNow ? 'true' : null, onclick: () => { if (busyNow) return; focusNext = { fk: `s-${asking.role}-${id}` }; asking = null; paint(); } }, 'Cancelar')));
     };
     const row = (id, n, state, acts) => h('li', { class: 'member' + (asking?.id === id ? ' asking' : !state && acts?.filter(Boolean).length === 1 ? ' one' : '') },
@@ -1091,7 +1098,7 @@ export function openShare(pid) {
   paint();
   openDialog({
     title: `Quién ve el cuaderno de ${nombre}`, key: 'share', pid,
-    build: (api) => { dialog = api; return { body: box, foot: [h('button', { type: 'button', class: 'btn filled', onclick: () => api.close() }, 'Hecho')] }; },
+    build: (api) => { dialog = api; return { body: box, foot: [h('button', { type: 'button', class: 'btn filled', onclick: () => api.requestClose() }, 'Hecho')] }; },
   });
   box.refresh = () => { const now = JSON.stringify([seenBy(pid), [...S.names]]); if (now !== shown && !busyNow) paint(); };   // somebody else changed it meanwhile
   actions.refreshNames?.().then(() => { if (box.isConnected && !busyNow) paint(); }, () => {});
@@ -1110,7 +1117,7 @@ export function openLostText({ said, text, clips = [], files = [], forget }) {
   const urls = [];
   const api = openDialog({
     title: 'Ya no puedes escribir aquí', key: 'lost', pid: '',
-    dirty: () => !all(), guardText: 'Si lo cierras, se borra de este dispositivo. ¿Cerrarlo sin guardarlo aparte?',
+    dirty: () => !all(), guardText: 'Si lo cierras, se borra de este dispositivo. ¿Cerrarlo sin guardarlo aparte?', keepText: 'Volver', dropText: 'Cerrar y borrar', toTitle: true,
     build: (dlg) => {
       const done = h('p', { class: 'share-said', role: 'status' });
       const link = (blob, name, key, what) => { const url = URL.createObjectURL(blob); urls.push(url); return h('a', { class: 'btn small tonal', href: url, download: name, 'aria-label': `Descargar ${what}`, onclick: () => { taken.add(key); } }, icon('download'), 'Descargar'); };

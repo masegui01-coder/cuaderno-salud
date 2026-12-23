@@ -4,7 +4,7 @@
 
 import { h, icon, $, field, setInvalid } from './dom.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
-import { ownerSource, webSource, projectRef, memberCode } from './backend.js';
+import { ownerSource, webSource, projectRef, memberCode, approvalCode } from './backend.js';
 import { forgetWriting, sess } from './core.js';
 import { limitNote } from './views.js';
 
@@ -80,15 +80,16 @@ export async function connectWeb(show) {
   googleOn().catch(() => {});   // asked at once, so the answer is there when the sign-in screen is drawn
   let api;
   try { api = await client(); } catch { return { problem: 'unreachable' }; }
+  let ended = !!sess.get('ended'); sess.del('ended');   // the session was closed from elsewhere (Google came to the account, or it was signed out of everywhere)
   let said = await backFromGoogle(api, show);   // what went wrong at Google, if anything: said once, on the sign-in screen
   for (;;) {
     let session = null;
     try { session = (await api.auth.getSession()).data?.session || null; } catch { /* treated as signed out */ }
-    if (!session) { const say = said; said = ''; await signInScreen(api, show, say); continue; }
+    if (!session) { const say = said; said = ''; const was = ended; ended = false; await signInScreen(api, show, say, was); continue; }
     said = '';
     const [me, old] = await Promise.all([memberRow(api, session.user), oldRules(api)]);
     if (old) return { problem: 'oldrules' };
-    if (me.status === 'out') { await api.auth.signOut({ scope: 'local' }).catch(() => {}); continue; }
+    if (me.status === 'out') { ended = true; await api.auth.signOut({ scope: 'local' }).catch(() => {}); continue; }
     if (me.status === 'aprobado') { current = { api, user: session.user }; return { source: webSource(api), me }; }
     if (me.status === 'error') { await offlineScreen(show); continue; }
     await waitScreen(api, show, me, session.user);
@@ -201,7 +202,7 @@ function googleBlock(api, say) {
 // never as «pendiente de aprobación».
 async function memberRow(api, user) {
   let res;
-  try { res = await api.from('members').select('status, name, email').eq('user_id', user.id).maybeSingle(); } catch { res = { error: true }; }
+  try { res = await api.from('members').select('status, name, email, seed').eq('user_id', user.id).maybeSingle(); } catch { res = { error: true }; }
   if (res?.error) return { status: 'error', name: user.user_metadata?.name || '', email: user.email || '' };
   const data = res?.data;
   if (!data) {
@@ -210,7 +211,7 @@ async function memberRow(api, user) {
     if (error && (error.status === 401 || error.status === 403 || /session/i.test(`${error.code || ''} ${error.name || ''}`))) return { status: 'out', name: '', email: '' };
     if (error) return { status: 'error', name: user.user_metadata?.name || '', email: user.email || '' };
   }
-  return { status: data?.status || 'pendiente', nameless: !!data && !data.name, name: data?.name || user.user_metadata?.name || '', email: data?.email || user.email || '', id: user.id };
+  return { status: data?.status || 'pendiente', nameless: !!data && !data.name, name: data?.name || user.user_metadata?.name || '', email: data?.email || user.email || '', id: user.id, seed: data?.seed || '' };
 }
 
 /** A database from before each notebook had an owner shows them all to everyone: this page, which says otherwise, does not open over it. */
@@ -257,7 +258,7 @@ async function createAccount(api, body) {
   throw new Error(SIGNUP_ERRORS[why] || (error.name === 'FunctionsFetchError' ? 'failed to fetch' : 'unavailable'));
 }
 
-async function signInScreen(api, show, say = '') {
+async function signInScreen(api, show, say = '', ended = false) {
   // Usually the answer is already here and the form does not jump. On a slow line the form comes first and the button when it is known.
   const again = async () => { for (let k = 0; ; k++) { try { return await googleOn(); } catch (e) { if (k > 3) throw e; await new Promise((r) => setTimeout(r, 2000 * (k + 1))); } } };
   const asking = again().catch(() => googleKnown());
@@ -317,6 +318,7 @@ asking.then((on) => {
     show(h('section', { class: 'view welcome anim auth' },
       h('h1', { class: 't-display' }, 'Cuaderno de salud familiar'),
       h('p', { class: 'prose muted' }, 'Tu historial de salud, privado y fechado. Entra con tu cuenta o crea una: tu cuaderno lo ven solo las personas con quienes tú lo compartes.'),
+      ended && !say ? h('div', { class: 'notice', id: 'auth-ended', role: 'status' }, icon('logout'), h('div', null, 'Se ha cerrado tu sesión en este dispositivo. Lo que guardaste sigue ahí. Si tu cuenta se ha unido a Google, entra con «Continuar con Google»: la contraseña ya no sirve. Si no has sido tú, avisa a quien gestiona el cuaderno.')) : null,
       limitNote(),
       h('div', { class: 'card stack auth-card' }, top, box)));
   });
@@ -373,10 +375,33 @@ export function chooseAccount(source, show, accounts, noOwner) {
   });
 }
 
+/** The Claude notebook, when the owner's own account came through Google and waits to be approved again. */
+export function approveMine(source, show, me) {
+  return new Promise((done) => {
+    let saving = false;
+    const err = h('p', { class: 'auth-err', role: 'alert' });
+    show(h('section', { class: 'view welcome anim auth', id: 'approve-mine' },
+      h('h1', { class: 't-display', tabindex: '-1' }, 'Tu cuenta espera aprobación'),
+      h('p', { class: 'prose muted' }, `Tu cuenta de la web de la familia (${me.email}) ha pasado a entrar con Google y hay que aprobarla otra vez. Hasta entonces aquí no se ven tus cuadernos. Siguen guardados.`),
+      h('div', { class: 'card stack' },
+        h('p', { class: 't-small' }, 'Abre la web de la familia, entra con Google y mira el código que te enseña. Tiene que ser este:'),
+        h('strong', { class: 'member-code', id: 'mine-code' }, approvalCode(me)),
+        h('p', { class: 't-small' }, 'Si no coincide, no la apruebes: alguien ha entrado con tu correo.'),
+        h('div', { class: 'row' },
+          h('button', { type: 'button', class: 'btn filled', id: 'mine-yes', onclick: async (e) => {
+            if (saving) return;
+            saving = true; err.textContent = ''; const btn = e.currentTarget; btn.setAttribute('aria-disabled', 'true');
+            try { await source.decide(me.user_id, 'aprobado'); done(me.user_id); } catch { err.textContent = 'No se ha podido guardar. Vuelve a intentarlo.'; }
+            saving = false; btn.removeAttribute('aria-disabled');
+          } }, icon('check'), 'Coincide: aprobar'),
+          h('button', { type: 'button', class: 'btn', id: 'mine-later', onclick: () => done('') }, 'Ahora no'))), err));
+  });
+}
+
 function waitScreen(api, show, me, user) {
   return new Promise((done) => {
     const rejected = me.status === 'rechazado';
-    const code = memberCode(user.id);
+    const code = approvalCode(me.id ? me : user);
     show(h('section', { class: 'view welcome anim auth' },
       h('h1', { class: 't-display', tabindex: '-1' }, rejected ? 'Sin acceso' : `Hola${me.name ? ', ' + me.name : ''}`),
       h('div', { class: 'notice' + (rejected ? ' err' : ''), role: 'status' }, icon(rejected ? 'block' : 'hourglass_top'), h('div', null,
@@ -385,7 +410,7 @@ function waitScreen(api, show, me, user) {
           : 'Tu cuenta está pendiente de aprobación. En cuanto te aprueben podrás entrar: esta página se actualiza sola.')),
       // Someone who had registered with a password and then came through Google: from now on only Google opens it.
       !rejected && user.app_metadata?.providers?.includes('google') && user.app_metadata.providers.includes('email')
-        ? h('p', { class: 'prose', id: 'now-google' }, 'Has unido tu cuenta con Google: a partir de ahora entra siempre con «Continuar con Google» y la contraseña que pusiste ya no sirve. Aunque ya estuvieras dentro, hay que aprobarte otra vez, para asegurarnos de que eres tú. Lo que guardaste sigue ahí.') : null,
+        ? h('p', { class: 'prose', id: 'now-google' }, 'Has unido tu cuenta con Google: a partir de ahora entra siempre con «Continuar con Google» y la contraseña que pusiste ya no sirve. Aunque ya estuvieras dentro, hay que aprobarte otra vez, para asegurarnos de que eres tú, con el código nuevo que ves aquí: el de antes ya no vale. Lo que guardaste sigue ahí.') : null,
       !rejected && me.nameless ? nameForm(api, () => { clearInterval(t); done(); }) : null,
       rejected ? null : h('div', { class: 'card code-card' },
         h('span', { class: 't-small muted', id: 'code-label' }, 'Tu código'),

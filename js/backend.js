@@ -287,7 +287,7 @@ export function ownerSource(mcp, project) {
     }
     if (res?.isError) {
       const message = (res.content || []).map((c) => c.text).join(' ').slice(0, 600);
-      throw { code: /demasiado grande/i.test(message) ? 'too_big' : /fetch failed|network|timed? ?out|ECONN|socket hang up|connection (terminated|closed|reset|refused)/i.test(message) ? 'unavailable' : 'sql', message };
+      throw { code: /demasiado grande/i.test(message) ? 'too_big' : /cuenta no está aprobada/i.test(message) ? 'no_account' : /fetch failed|network|timed? ?out|ECONN|socket hang up|connection (terminated|closed|reset|refused)/i.test(message) ? 'unavailable' : 'sql', message };
     }
     return sqlRows(res);
   };
@@ -334,11 +334,11 @@ export function ownerSource(mcp, project) {
     share: (pid, userId, role) => { if (!UUID.test(userId) || !ID.test(pid)) throw { code: 'bad_input' }; return sql(`select public.share_set((select user_id from public.members where manager), ${lit(pid)}, ${lit(userId)}::uuid, ${lit(role)})`); },
     noOwner: async () => (await sql(`select i.data ->> 'name' as name from public.items i where coll = 'profiles' and not exists (select 1 from public.shares s where s.pid = i.id) order by created_at limit 50`)).map((r) => String(r.name || '')),
     // Everyone already decided, and the pending accounts oldest first: a flood of sign-ups never hides the real ones.
-    members: async () => (await sql(`select user_id, email, name, status, ${UTC('created_at')} as created_at from (
+    members: async () => (await sql(`select user_id, email, name, status, manager, seed, old_name, relinked_at is not null as relinked, ${UTC('created_at')} as created_at from (
         (select * from public.members where status <> 'pendiente' order by created_at desc limit 300)
         union all (select * from public.members where status = 'pendiente' order by created_at asc limit 200)) m`))
       .filter((m) => UUID.test(String(m.user_id)))
-      .map((m) => ({ user_id: m.user_id, email: String(m.email || ''), name: String(m.name || ''), status: String(m.status || 'pendiente'), created_at: String(m.created_at || '') })),
+      .map((m) => ({ user_id: m.user_id, email: String(m.email || ''), name: String(m.name || ''), status: String(m.status || 'pendiente'), manager: m.manager === true, seed: UUID.test(String(m.seed)) ? m.seed : '', old_name: String(m.old_name || ''), relinked: m.relinked === true, created_at: String(m.created_at || '') })),
     // A turn on a piece of work (a valoración, a reading) that no other open notebook is doing; it lapses after 3 minutes unless the notebook doing it renews it (every minute).
     claim: async (key, holder) => (await sql(`insert into public.claims (key, holder, at) values (${lit(key)}, ${lit(holder)}, now())
         on conflict (key) do update set holder = excluded.holder, at = now()
@@ -351,7 +351,9 @@ export function ownerSource(mcp, project) {
   };
 }
 
-/** A short code anyone can read aloud: lets the owner check, by phone or chat, that an account is who it says. */
+/** The code an account is approved with. It changes when Google takes over an account that already existed (members.seed). */
+export const approvalCode = (m) => memberCode(m?.seed || m?.user_id || m?.id);
+/** A short code anyone can read aloud: tells an account from another one with the same name. */
 export const memberCode = (userId) => {
   const hex = String(userId || '').replace(/[^0-9a-f]/gi, '').slice(0, 8);
   if (hex.length < 8) return '';
@@ -362,7 +364,7 @@ export const memberCode = (userId) => {
 const PAGE = 1000;
 export function webSource(sb) {
   const check = ({ data, error }) => {
-    if (error) throw { code: /demasiado grande/i.test(error.message || '') ? 'too_big' : /demasiad[ao]s .* seguid/i.test(error.message || '') ? 'resource_exhausted' : /permission|row-level|policy/i.test(error.message || '') ? 'denied' : 'unavailable', message: error.message };
+    if (error) throw { code: /demasiado grande/i.test(error.message || '') ? 'too_big' : /cuenta no está aprobada/i.test(error.message || '') ? 'no_account' : /demasiad[ao]s .* seguid/i.test(error.message || '') ? 'resource_exhausted' : /permission|row-level|policy/i.test(error.message || '') ? 'denied' : 'unavailable', message: error.message };
     return data;
   };
   return {
