@@ -41,12 +41,26 @@ export async function connectOwner() {
 }
 
 // ---------- Family ----------
+// With one bar of signal a request can hang for minutes without failing, and a form being saved stays locked meanwhile.
+// So every request ends: a page or a piece of audio has two and a half minutes, anything else forty-five seconds.
+// Trying again is safe, because a retry sends the same document under the same id.
+export function patientFetch(url, opts = {}) {
+  const big = opts.method === 'POST' && /\/rest\/v1\/blobs/.test(String(url));
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), big ? 150000 : 45000);
+  if (opts.signal) { if (opts.signal.aborted) stop.abort(); else opts.signal.addEventListener('abort', () => stop.abort(), { once: true }); }
+  return fetch(url, { ...opts, signal: stop.signal }).then(async (r) => {
+    // (the timer covers the body too: a reply can stop halfway)
+    const body = [101, 204, 205, 304].includes(r.status) ? null : await r.arrayBuffer();
+    return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
+  }).finally(() => clearTimeout(timer));
+}
 let sb = null;
 async function client() {
   if (sb) return sb;
   if (window.__SUPABASE) return (sb = window.__SUPABASE);   // tests
   const { createClient } = await loadLib();
-  sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
+  sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }, global: { fetch: patientFetch } });
   return sb;
 }
 

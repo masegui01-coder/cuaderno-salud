@@ -3,23 +3,23 @@
 import { h, icon, $, snackbar, installRipple, copyText, todayISO, keepFocus, setInvalid, num } from './dom.js';
 import {
   S, initStore, reconnect, profile, profilesSorted, ficha, entriesOf, entry, addendaOf, analysesOf, testsOf,
-  addProfile, saveFicha, freshen, fichaVersions, fichaWhole, unheardClips, addEntry, updateEntry, addAnalysis, addTests, addAddendum, setTestStatus, writeErrorCopy, norm,
-  later, laterText, addRequest, openRequests, pendingFor, loadNames, byText, newDocId, addTranscript, unheard, seenIds
+  addProfile, saveFicha, freshen, fichaVersions, fichaWhole, fichaOwed, unheardClips, addEntry, updateEntry, addAnalysis, addTests, addAddendum, setTestStatus, writeErrorCopy, norm,
+  later, laterText, addRequest, openRequests, requestsOf, pendingFor, loadNames, byText, newDocId, addTranscript, unheard, seenIds
 } from './store.js';
 import { U, VIEWS, actions, busy, sess, drafts, keepWriting, forgetWriting, rememberAsset, setAssetLoader } from './core.js';
 import { connectOwner, connectWeb, signOut, checkAccess } from './connect.js';
 import { renderPeople, renderJob, viewWelcome, viewResumen, viewHistorial, viewValoraciones, viewFicha, readFichaForm, fichaConflict } from './views.js';
-import { watchFlags, openAdd, openAnswers, openEntry, openPerson, openPrivacy, openReport, openVersion, openFamily, openAccount, refreshEntryDialogs, showError, openLeaving } from './dialogs.js';
+import { setBusy, watchFlags, watchLimits, openAdd, openAnswers, openEntry, openPerson, openPrivacy, openReport, openVersion, openFamily, openAccount, refreshEntryDialogs, showError, openLeaving } from './dialogs.js';
 import { prepareFiles, storedBlobs, MAX_PAGES } from './files.js';
-import { analyze, readDocument, aiErrorCopy } from './ai.js';
+import { analyze, readDocument, aiErrorCopy, QUESTIONS_MAX } from './ai.js';
 import { FICHA_FIELDS, entryTitle, URGENCY } from './model.js';
 import { openAssistant } from './asistente.js';
 import { openPni } from './cuestionario.js';
 import { guessWhen } from './when.js';
 import { openVoice, saveClips, dropClips, clipsOf, waitingClips, clipsMark, onClipsChange, recountClips } from './audio.js';
 import { buildReport } from './informe.js';
-import { merge3, changedFields, strays, foldStrays, joinTexts } from './ficha.js';
-import { alertFor } from './alerts.js';
+import { merge3, changedFields, strays, foldStrays, joinTexts , unfold } from './ficha.js';
+import { alertFor, alertForMeasure } from './alerts.js';
 
 const main = $('contenido');
 const store = {
@@ -296,12 +296,19 @@ const isDraft = (d) => !!d && typeof d === 'object' && !!d.base && !!d.data && t
  */
 function fichaSync(pid, hold = '') {
   const cur = ficha(pid)?.data || {};
-  const d = U.fichaDrafts[pid] || { base: U.fichaBase[pid] || cur, data: U.fichaBase[pid] || cur };
+  let d = U.fichaDrafts[pid] || { base: U.fichaBase[pid] || cur, data: U.fichaBase[pid] || cur };
+  const open$ = new Set(strays(fichaVersions(pid)).map((x) => x.version.id));
+  const gone = (d.folded || []).filter((id) => !open$.has(id));
+  if (gone.length) d = unfold(d, gone, fichaVersions(pid), cur);   // someone else settled it meanwhile
   const m = merge3(d.base, d.data, cur, hold);
   U.fichaBase[pid] = m.base;
-  const dirty = changedFields(m.base, m.data).length > 0;
+  // Versions folded into this form and not yet named by a saved one: saving is what records that they are settled,
+  // so the form counts as changed until then, even when the person chose the text that was already there.
+  const folded = (d.folded || []).filter((id) => open$.has(id));
+  const from = Object.fromEntries(Object.entries(d.from || {}).filter(([, id]) => folded.includes(id)));
+  const dirty = changedFields(m.base, m.data).length > 0 || folded.length > 0;
   const was = flat(U.fichaDrafts[pid]);
-  if (dirty) U.fichaDrafts[pid] = { base: m.base, data: m.data }; else delete U.fichaDrafts[pid];
+  if (dirty) U.fichaDrafts[pid] = { base: m.base, data: m.data, ...(folded.length ? { folded, from } : {}) }; else delete U.fichaDrafts[pid];
   if (flat(U.fichaDrafts[pid]) !== was) keepWriting();
   return { data: m.data, conflicts: m.conflicts, dirty };
 }
@@ -331,6 +338,7 @@ function fichaLive(pid) {
 }
 
 function paintFichaState(pid, dirty) {
+  dirty ||= FICHA_FIELDS.some((f) => f.type === 'text' && clipsOf(pid, 'ficha-' + f.id).length);
   const btn = $('ficha-save');
   if (btn) { if (dirty) btn.removeAttribute('aria-disabled'); else btn.setAttribute('aria-disabled', 'true'); }
   btn?.closest('.savebar')?.classList.toggle('dirty', dirty);
@@ -342,8 +350,9 @@ function paintFichaState(pid, dirty) {
 actions.fichaChanged = (pid, form) => {
   const data = readFichaForm(form);
   const base = U.fichaDrafts[pid]?.base || U.fichaBase[pid] || ficha(pid)?.data || {};
-  const dirty = changedFields(base, data).length > 0;
-  if (dirty) U.fichaDrafts[pid] = { base, data }; else delete U.fichaDrafts[pid];
+  const was = U.fichaDrafts[pid];
+  const dirty = changedFields(base, data).length > 0 || !!was?.folded?.length;
+  if (dirty) U.fichaDrafts[pid] = { base, data, ...(was?.folded?.length ? { folded: was.folded, from: was.from || {} } : {}) }; else delete U.fichaDrafts[pid];
   keepWriting();
   paintFichaState(pid, dirty);
 };
@@ -359,10 +368,11 @@ actions.settleFicha = (pid, field, choice) => {
   if (choice === 'theirs') set(d.data, theirs[field]);
   if (choice === 'both') set(d.data, joinTexts(theirs[field], d.data[field]));
   set(d.base, theirs[field]);   // decided against this text: it is not asked about again
+  if (choice !== 'mine' && d.from) delete d.from[field];   // the form no longer shows the other version's text as it was
   keepWriting();
   render(true);
   const label = FICHA_FIELDS.find((f) => f.id === field)?.label || '';
-  snackbar(choice === 'theirs' ? `«${label}»: se queda el otro texto.` : choice === 'both' ? `«${label}»: se han juntado los dos textos. Revísalo y guarda.` : `«${label}»: se queda el texto de arriba.`);
+  snackbar((choice === 'theirs' ? `«${label}»: se queda el otro texto.` : choice === 'both' ? `«${label}»: se han juntado los dos textos. Revísalo.` : `«${label}»: se queda el texto de arriba.`) + ' Pulsa «Guardar ficha» para que quede así.');
   $('ficha-' + field)?.focus();
 };
 
@@ -371,11 +381,12 @@ function foldFicha(pid) {
   const list = strays(fichaVersions(pid));
   if (!list.length) return [];
   const cur = ficha(pid)?.data || {};
-  const d = U.fichaDrafts[pid] || { base: U.fichaBase[pid] || cur, data: U.fichaBase[pid] || cur };
+  // (a page with nothing of its own in the form starts from the latest version, whatever it showed before)
+  const d = U.fichaDrafts[pid] || { base: cur, data: cur };
   const next = foldStrays(d, list);
   U.fichaDrafts[pid] = next; U.fichaBase[pid] = next.base;
   keepWriting();
-  return list.map((x) => x.version.id);
+  return next.folded.filter((id) => list.some((x) => x.version.id === id));
 }
 actions.foldFicha = foldFicha;
 
@@ -429,6 +440,8 @@ actions.saveFicha = async (pid, form) => {
   const bad = checkFicha(form);
   if (bad) { bad.focus(); return; }
   btn.dataset.saving = '1';
+  const free = () => { delete btn.dataset.saving; setBusy(btn, false); };
+  setBusy(btn, true, 'Guardando…');   // the form cannot change while it is being saved; a failure gives it back as it was
   try {
     actions.fichaChanged(pid, form);
     const typed = readFichaForm(form);
@@ -437,7 +450,7 @@ actions.saveFicha = async (pid, form) => {
     const folded = foldFicha(pid);
     const st = fichaSync(pid);
     if (st.conflicts.length) {
-      delete btn.dataset.saving;
+      free();
       render(true);
       snackbar(st.conflicts.length === 1 ? 'Otra persona ha cambiado el mismo apartado que tú. Elige qué texto se queda y guarda otra vez.' : `Otra persona ha cambiado ${st.conflicts.length} apartados que tú también has cambiado. Elige qué texto se queda en cada uno y guarda otra vez.`);
       document.querySelector('.ficha-conflict button')?.focus();
@@ -445,7 +458,7 @@ actions.saveFicha = async (pid, form) => {
     }
     const waitingAudio = FICHA_FIELDS.some((f) => f.type === 'text' && clipsOf(pid, 'ficha-' + f.id).length);
     if (!st.dirty && !waitingAudio) {
-      delete btn.dataset.saving;
+      free();
       render(true);
       snackbar('No hay cambios que guardar.');
       return;
@@ -467,13 +480,14 @@ actions.saveFicha = async (pid, form) => {
     // Saved. Now: did anyone else save in the same instant, from the same older copy?
     let healed = '';
     try { healed = await healFicha(pid); } catch { /* it will be looked at again the next time the ficha is opened */ }
-    delete btn.dataset.saving;
+    try { await settleOwed(pid); } catch { /* idem: what an audio said and is not in its field yet is added on the next visit */ }
+    free();
     const mute = audio.filter((c) => !c.auto && !c.typed).length;
     snackbar('Ficha guardada como versión nueva.' + (HEAL_COPY[healed] || '') + unheardNote(mute));
     render(true);
     if (healed === 'ask') document.querySelector('.ficha-conflict button')?.focus();
   } catch (e) {
-    delete btn.dataset.saving;
+    free();
     snackbar(e?.copy || writeErrorCopy(e));
   }
 };
@@ -487,7 +501,9 @@ const wrap = async (run) => { try { return await run(); } catch (e) { throw { co
 
 actions.saveSimple = async (pid, data, message) => {
   await wrap(() => addEntry({ pid, ...data }));
-  snackbar(data.kind === 'note' && !data.text ? UNHEARD_SAVED : message + (muteIn(data.audio) ? '.' + unheardNote(muteIn(data.audio)) : '') + careful(data.text));
+  // A measurement that cannot wait says so when it is saved too: nobody may read it for days.
+  const m = data.kind === 'measure' ? alertForMeasure(data.metrics, { birth: ficha(pid)?.data?.birth }) : null;
+  snackbar(data.kind === 'note' && !data.text ? UNHEARD_SAVED : message + (muteIn(data.audio) ? '.' + unheardNote(muteIn(data.audio)) : '') + (m ? (m.now ? '. Ese valor puede ser una urgencia: si la medida es correcta, llama al 112.' : '. Ese valor no es normal: repite la medida y, si sale parecido o te encuentras mal, llama al 112.') : '') + careful(data.text));
 };
 
 // ---------- Audio ----------
@@ -512,9 +528,12 @@ actions.transcribeEntry = (entryId, clipId) => {
     await wrap(() => addTranscript(entryId, e.pid, clipId, { text, auto, date: g?.date, prec: g?.prec }, id));
     // An answer to one of the ficha's questions: what it says belongs in that field of the ficha too.
     const field = clip.slot.startsWith('qa:ficha-') ? FICHA_FIELDS.find((f) => f.type === 'text' && f.id === clip.slot.slice(9)) : null;
-    if (field) await wrap(() => appendToFicha(e.pid, field.id, text)).catch(() => {});
+    // (the answer itself is saved by now; the ficha is a second write, and if it fails it is said, and it is done
+    // again by itself the next time the ficha is opened or saved)
+    let ficha$ = '';
+    if (field) { try { const left = await settleOwed(e.pid); ficha$ = left.length ? ` No cabía en «${field.label}» de la ficha: está guardado con la respuesta, y Claude lo lee igual.` : ` También se ha añadido a «${field.label}», en la ficha.`; } catch { ficha$ = ` No se ha podido añadir a «${field.label}» de la ficha ahora: se añadirá sola al abrir la ficha.`; } }
     if (e.kind === 'symptom') afterSave(e.pid, { trigger: 'symptom', entryId, said: text }, 'Texto guardado');
-    else snackbar('Texto guardado junto al audio.' + careful(text));
+    else snackbar('Texto guardado junto al audio.' + ficha$ + careful(text));
   } } });
 };
 
@@ -524,26 +543,75 @@ actions.transcribeEntry = (entryId, clipId) => {
  * new version, over the latest), as one more aclaración of the entry, or after the question.
  */
 /** Adds a text to one field of the LATEST ficha, as a new version. Nothing that is there is replaced. */
-async function appendToFicha(pid, fieldId, text) {
+/**
+ * Writes into the LATEST ficha what its audios said and is not there yet (see fichaOwed), as a new version that names
+ * each transcript it takes in. It can be run any number of times: what is in is never added again. A text that does
+ * not fit in its field is never cut: it stays owed (Claude and the report still read it whole) and is returned.
+ */
+async function settleOwed(pid) {
   await freshen();
-  const top = ficha(pid), now = top?.data || {};
-  if (!String(now[fieldId] || '').includes(text)) await saveFicha(pid, { ...now, [fieldId]: joinTexts(now[fieldId], text).slice(0, 3000) }, [], top ? [top.id] : []);
-  await healFicha(pid).catch(() => {});
+  const owed = fichaOwed(pid);
+  if (!owed.length) return [];
+  const top = ficha(pid), data = { ...(top?.data || {}) };
+  const took = [], left = [];
+  for (const t of owed) {
+    const joined = joinTexts(data[t.field], t.text);
+    if (joined.length > FICHA_TEXT_MAX) { left.push(t); continue; }
+    data[t.field] = joined; took.push(t.id);
+  }
+  if (took.length) await saveFicha(pid, data, [], [...(top ? [top.id] : []), ...took]);
+  await healFicha(pid).catch(() => {});   // (someone saving at the same instant is looked at again whenever the ficha opens)
+  return left;
+}
+actions.settleOwed = (pid) => settleOwed(pid);
+// On opening the ficha, what an earlier try left half done is finished quietly (at most one try every half minute).
+const owedAt = new Map();
+actions.owedSoon = (pid) => {
+  if (!fichaOwed(pid).length || Date.now() - (owedAt.get(pid) || 0) < 30000) return;
+  owedAt.set(pid, Date.now());
+  settleOwed(pid).then((left) => { if (!left.length) snackbar('Se ha añadido a la ficha lo que decía un audio transcrito antes.'); render(); }, () => {});
+};
+const FICHA_TEXT_MAX = 3000;
+/** How much more text fits in a field of the latest ficha (a new line is counted when there is text already). */
+const fichaRoom = (pid, fieldId) => { const now = String(fichaWhole(pid)?.data?.[fieldId] || '').trim(); return FICHA_TEXT_MAX - now.length - (now ? 1 : 0); };
+/**
+ * A question told with an audio and put into words afterwards. While nobody has answered it, Claude will read it with
+ * the question. If a valoración already answered without having heard it, the text becomes a new question of its own,
+ * so it is answered (and it is never asked twice for the same audio).
+ */
+async function askAgain(doc, coll, clipId, text, rid) {
+  const stillOpen = coll === 'requests' && openRequests(doc.pid).some((r) => r.id === doc.id);
+  if (stillOpen) { snackbar('Texto guardado. Claude lo leerá con tu pregunta.' + careful(text)); if (!later()) processPending(); return; }
+  const again = S.requests.some((r) => r.pid === doc.pid && r.fromClip === clipId);
+  if (!again) {
+    try { await addRequest(doc.pid, text, [], rid, { fromClip: clipId }); } catch (e) { throw { copy: `El texto del audio ya está guardado, pero no se ha podido dejar la pregunta para Claude (${String(writeErrorCopy(e)).replace(/\.$/, '')}). Pulsa otra vez: solo se repite lo que falta.` }; }
+  }
+  snackbar(`Texto guardado. Claude ya había contestado sin oírlo: queda pedida una valoración nueva con esta pregunta${later() ? `, que hará ${laterText()}` : ''}.` + careful(text));
+  render(true);
+  if (!later()) processPending();
 }
 actions.transcribeClip = (coll, docId, clipId) => {
   if (coll === 'entries') { actions.transcribeEntry(docId, clipId); return; }
   const doc = (S[coll] || []).find((d) => d.id === docId);
   const clip = doc?.audio?.find((c) => c.id === clipId);
   if (!clip) return;
-  const id = newDocId();   // one id for this try: saving it twice cannot make two
+  const id = newDocId(), rid = newDocId();   // one id for this try: saving it twice cannot make two
+  let kept = null;
   const field = coll === 'fichas' ? FICHA_FIELDS.find((f) => 'f:' + f.id === clip.slot) : null;
   const label = field ? `Ficha: ${field.label}` : coll === 'addenda' ? 'Aclaración' : 'Pregunta para la valoración';
-  openVoice({ pid: doc.pid, key: 'late-' + clipId, label, clip, late: { save: async ({ text, auto }) => {
+  openVoice({ pid: doc.pid, key: 'late-' + clipId, label, clip, late: { ...(field ? { room: () => fichaRoom(doc.pid, field.id) } : {}), save: async ({ text, auto }) => {
+    // Once the words are saved they are what stays (nothing is ever rewritten); a second press only finishes the rest.
+    const changed = kept && kept.text !== text ? ' Se ha quedado el texto del primer intento: si quieres cambiar algo, añádelo como aclaración.' : '';
+    if (kept) ({ text, auto } = kept);
     await wrap(() => addTranscript(coll === 'addenda' ? doc.entryId : docId, doc.pid, clipId, { text, auto, ...(coll === 'addenda' ? { host: docId } : {}) }, id));
+    kept = { text, auto };
     if (field) {
-      await wrap(() => appendToFicha(doc.pid, field.id, text));
-      snackbar(`Texto guardado y añadido a «${field.label}», en la ficha.` + careful(''));
-    } else snackbar(coll === 'addenda' ? 'Texto guardado como una aclaración más.' : 'Texto guardado junto al audio.');
+      // Two writes. If the second one fails, the dialog stays and says so; pressing again repeats only what is missing.
+      let left = [];
+      try { left = await settleOwed(doc.pid); } catch (e) { throw { copy: `El texto del audio ya está guardado, pero no se ha podido añadir a «${field.label}» de la ficha (${String(e?.copy || writeErrorCopy(e)).replace(/\.$/, '')}). Pulsa otra vez: solo se repite lo que falta.` }; }
+      snackbar((left.length ? `Texto guardado junto al audio. No cabía en «${field.label}» de la ficha: Claude y el informe lo leen igual.` : `Texto guardado y añadido a «${field.label}», en la ficha.`) + changed + careful(text));
+    } else if (coll === 'requests' || coll === 'analyses') { await askAgain(doc, coll, clipId, text, rid); }
+    else snackbar(coll === 'addenda' ? 'Texto guardado como una aclaración más.' : 'Texto guardado junto al audio.');
   } } });
 };
 
@@ -881,9 +949,14 @@ const reasonOf = (e) => writeErrorCopy(e).replace(/^No se ha podido (?:guardar|c
 async function assessNow(job, pid, opts, saveStep) {
   // Requests from the family's page are answered by the next valoración of that person, with their questions in it.
   // Each question is kept to a sensible length, so no request can make the valoración too big to save.
-  const requests = openRequests(pid);
-  const asked = [opts.question, ...requests.map((r) => r.question)].map((q) => (q || '').trim().slice(0, 1500)).filter(Boolean);
-  const question = [...new Set(asked)].join('\n').slice(0, 4000);
+  // No question is ever cut or dropped: the oldest go first, each one whole and numbered; those that do not fit in
+  // this valoración stay open and are answered by the next one.
+  const waiting = openRequests(pid).slice().reverse();
+  const requests = [];
+  let room = QUESTIONS_MAX - (opts.question || '').trim().length;
+  for (const r of waiting) { const n = (r.question || '').trim().length; if (requests.length && n > room) break; requests.push(r); room -= n; }
+  const asked = [...new Set([opts.question, ...requests.map((r) => r.question)].map((q) => (q || '').trim()).filter(Boolean))];
+  const question = asked.length > 1 ? asked.map((q, i) => `${i + 1}. ${q}`).join('\n') : asked[0] || '';
   // What this valoración has seen: every entry of the person in the prompt. Anything not in it (saved meanwhile by
   // someone else) is still new afterwards, whatever the clocks say.
   const entryIds = entriesOf(pid).filter((e) => !unheard(e)).flatMap(seenIds);
@@ -936,6 +1009,8 @@ actions.requestAnalysis = async (pid, question) => {
     // On the family's page a valoración is asked for; the Claude notebook writes it when it is next opened.
     if (asking) return;
     asking = true;
+    const send = $('ask-send');
+    setBusy(send, true, 'Enviando…');   // the question cannot change while it is on its way
     try {
       const audio = question ? await saveClips(pid, 'ask-q', 'q') : [];
       await addRequest(pid, question || '', audio);
@@ -943,7 +1018,7 @@ actions.requestAnalysis = async (pid, question) => {
       if (question && drafts.get(pid, 'ask-q').trim() === question) { drafts.set(pid, 'ask-q', ''); const box = $('ask-q'); if (box && box.value.trim() === question) box.value = ''; }
       snackbar(`Valoración pedida. Claude la hará ${laterText()}.${unheardNote(muteIn(audio))}${careful(question)}`);
       render(true);
-    } catch (e) { snackbar(e?.copy || writeErrorCopy(e)); } finally { asking = false; }
+    } catch (e) { snackbar(e?.copy || writeErrorCopy(e)); } finally { asking = false; setBusy(send, false); }
     return;
   }
   if (!S.sample) return;
@@ -970,6 +1045,7 @@ const FORMS = [
   ['mea-', 'Una medición', () => actions.openAdd('measure')],
   ['file-', 'La nota de un documento', () => actions.openAdd('file')],
   ['ask-q', 'Una pregunta para la valoración', () => actions.navigate('valoraciones')],
+  ['rev-late-', 'El texto de un audio ya guardado, sin terminar de guardar', () => actions.navigate('resumen')],
   ['ans-', 'Respuestas a las preguntas de Claude', (rest) => actions.openAnswers(rest.split('-')[0])],
   ['add-', 'Una aclaración', (rest) => actions.openEntry(rest)],
   ['chat', 'Una conversación con el asistente', (rest, pid) => actions.openAssistant(pid)],
@@ -1007,8 +1083,15 @@ actions.unsaved = unsaved;
 
 // ---------- Report for the doctor ----------
 // Built in informe.js from everything the person has; here it is only gathered.
+/** Every question this person's family has put to Claude, newest first, with what an audio of it said. */
+function askedOf(pid) {
+  const open = new Set(openRequests(pid).map((r) => r.id));
+  const inRequests = new Set(requestsOf(pid).map((r) => r.question.trim()).filter(Boolean));
+  const fromOwner = analysesOf(pid).filter((a) => a.trigger === 'manual' && (a.question || '').trim() && !a.requestIds?.length && !inRequests.has(a.question.trim())).map((a) => ({ id: a.id, at: a.createdAt, text: a.question, open: false }));
+  return [...requestsOf(pid).map((r) => ({ id: r.id, at: r.createdAt, text: r.question, open: open.has(r.id) })), ...fromOwner].sort((x, y) => (y.at || '').localeCompare(x.at || ''));
+}
 const reportOf = (pid) => buildReport({
-  name: profile(pid).name, today: todayISO(), ficha: fichaWhole(pid), entries: entriesOf(pid), addendaOf, unheard: unheardClips(pid),
+  name: profile(pid).name, today: todayISO(), ficha: fichaWhole(pid), entries: entriesOf(pid), addendaOf, unheard: unheardClips(pid), asked: askedOf(pid),
   tests: testsOf(pid), analysis: analysesOf(pid)[0] || null,
 }).text;
 
@@ -1077,7 +1160,7 @@ function clearOfBar(e) {
 // notebook of whoever was here. (What was half written in this tab stays in it, for its own account only.)
 addEventListener('storage', (e) => {
   if (S.mode !== 'web' || !U.me?.id) return;
-  if (e.key === 'csf.out' || (e.key === 'csf.who' && e.newValue && e.newValue !== U.me.id)) location.reload();
+  if (e.key === 'csf.out' || (e.key === 'csf.who' && e.newValue && e.newValue !== U.me.id)) { U.leaving = true; location.reload(); }
 });
 
 // Coming back to the page somewhere other than the Resumen: what was left unsaved is said once, with the way to it.
@@ -1115,6 +1198,15 @@ function start(saved) {
 
   installRipple();
   watchFlags();
+  watchLimits();
+  // Closing the tab (not reloading it) forgets what is written and not saved, and may cut a save that is on its way:
+  // the browser asks first. Audios are kept either way.
+  window.addEventListener('beforeunload', (e) => {
+    if (U.leaving) return;   // signing out was asked about already, in the app's own words
+    let risk = !!document.querySelector('.is-saving');
+    try { risk ||= unsaved().some((x) => /texto/.test(x.detail)); } catch { /* nothing to protect */ }
+    if (risk) { e.preventDefault(); e.returnValue = ''; }
+  });
   watchTextSize();
   const sheets = loadFonts();
   $('people').addEventListener('scroll', peopleEdges, { passive: true });
@@ -1198,8 +1290,8 @@ actions.decide = async (userId, status) => {
 actions.signOut = async () => {
   await recountClips().catch(() => {});   // also what another tab of this browser has recorded
   const list = unsaved();
-  if (!list.length) { signOut(); return; }
-  openLeaving(list.map((x) => `${x.label}${S.profiles.length > 1 ? ` (${profile(x.pid)?.name})` : ''}: ${x.detail}`), () => signOut());
+  if (!list.length) { U.leaving = true; signOut(); return; }
+  openLeaving(list.map((x) => `${x.label}${S.profiles.length > 1 ? ` (${profile(x.pid)?.name})` : ''}: ${x.detail}`), () => { U.leaving = true; signOut(); });
 };
 actions.closeBatch = () => { U.batchNotice = null; render(true); $('contenido')?.focus({ preventScroll: true }); };
 
@@ -1215,7 +1307,7 @@ function settleFocus(tries = 0) {
 function watchAccess() {
   const check = async () => {
     const st = await checkAccess().catch(() => 'error');
-    if (st === 'pendiente' || st === 'rechazado') location.reload();
+    if (st === 'pendiente' || st === 'rechazado') { U.leaving = true; location.reload(); }
     else if (st === 'aprobado') loadNames();
   };
   actions.checkAccess = check;

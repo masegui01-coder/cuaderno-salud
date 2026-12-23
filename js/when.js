@@ -126,18 +126,18 @@ const RULES = [
     return { date: iso(d), prec: 'day' };
   }],
   // hace medio año · hace una semana y media · hace 2 o 3 días · toda la semana
-  [/\b(?:hace|llevo|lleva)\s+(?:ya\s+|casi\s+|mas de\s+)?medio ano\b/, (m, c) => ago(6, 'mes', true, c.today)],
-  [new RegExp(`\\b(?:hace|llevo|lleva)\\s+(?:ya\\s+)?${NUM}\\s+(dias?|semanas?|mes(?:es)?|anos?)\\s+y\\s+medi[oa]\\b`), (m, c) => {
+  [/\b(?:hace|hara|haria|llevo|lleva)\s+(?:ya\s+|casi\s+|mas de\s+)?medio ano\b/, (m, c) => ago(6, 'mes', true, c.today)],
+  [new RegExp(`\\b(?:hace|hara|haria|llevo|lleva)\\s+(?:ya\\s+)?${NUM}\\s+(dias?|semanas?|mes(?:es)?|anos?)\\s+y\\s+medi[oa]\\b`), (m, c) => {
     const n = count(m[1]) + 0.5;
     if (m[2].startsWith('ano')) return ago(Math.round(n * 12), 'mes', true, c.today);
     return { date: back(c.today, Math.round(n * (m[2].startsWith('dia') ? 1 : m[2].startsWith('semana') ? 7 : 30))), prec: 'approx' };
   }],
-  [new RegExp(`\\b(?:hace|llevo|lleva)\\s+(?:ya\\s+)?${VAGUE}${NUM}\\s*(?:o|a|-|u|y pico o)\\s*${NUM}\\s+(minutos?|horas?|dias?|noches?|semanas?|mes(?:es)?|anos?)\\b`), (m, c) => { const g = ago(count(m[3]), m[4], true, c.today); return m[4].startsWith('hora') || m[4].startsWith('minuto') ? g : { date: g.date, prec: g.prec === 'day' ? 'approx' : g.prec }; }],
+  [new RegExp(`\\b(?:hace|hara|haria|llevo|lleva)\\s+(?:ya\\s+)?${VAGUE}${NUM}\\s*(?:o|a|-|u|y pico o)\\s*${NUM}\\s+(minutos?|horas?|dias?|noches?|semanas?|mes(?:es)?|anos?)\\b`), (m, c) => { const g = ago(count(m[3]), m[4], true, c.today); return m[4].startsWith('hora') || m[4].startsWith('minuto') ? g : { date: g.date, prec: g.prec === 'day' ? 'approx' : g.prec }; }],
   [/\b(?:toda|durante) (?:la|esta) semana\b/, (m, c) => ({ date: back(c.today, 7), prec: 'approx' })],
   // hace mes y medio · hace (unos) 3 días · llevo 4 días · desde hace un par de semanas
-  [/\b(?:hace|llevo|lleva)\s+(mes|ano|semana|dia) y medi[oa]\b/, (m, c) => (m[1] === 'mes' ? { date: back(c.today, 45), prec: 'approx' } : m[1] === 'ano' ? ofMonth(...(([y, mo]) => (mo > 6 ? [y - 1, mo - 6] : [y - 2, mo + 6]))(c.today.split('-').map(Number)), c.today) : { date: back(c.today, m[1] === 'semana' ? 10 : 1), prec: 'approx' })],
-  [new RegExp(`\\b(?:hace|llevo|lleva)\\s+(?:ya\\s+)?${VAGUE}${NUM}\\s+(minutos?|horas?|dias?|noches?|semanas?|mes(?:es)?|anos?)\\b`), (m, c) => ago(count(m[2]), m[3], !!m[1], c.today)],
-  [/\b(?:hace|llevo|lleva)\s+(?:ya\s+)?(un par de|varios|varias|unos|unas|algunos|algunas|pocos|pocas|unos pocos|unos cuantos)\s+(horas|dias|noches|semanas|meses|anos)\b/, (m, c) => {
+  [/\b(?:hace|hara|haria|llevo|lleva)\s+(mes|ano|semana|dia) y medi[oa]\b/, (m, c) => (m[1] === 'mes' ? { date: back(c.today, 45), prec: 'approx' } : m[1] === 'ano' ? ofMonth(...(([y, mo]) => (mo > 6 ? [y - 1, mo - 6] : [y - 2, mo + 6]))(c.today.split('-').map(Number)), c.today) : { date: back(c.today, m[1] === 'semana' ? 10 : 1), prec: 'approx' })],
+  [new RegExp(`\\b(?:hace|hara|haria|llevo|lleva)\\s+(?:ya\\s+)?${VAGUE}${NUM}\\s+(minutos?|horas?|dias?|noches?|semanas?|mes(?:es)?|anos?)\\b`), (m, c) => ago(count(m[2]), m[3], !!m[1], c.today)],
+  [/\b(?:hace|hara|haria|llevo|lleva)\s+(?:ya\s+)?(un par de|varios|varias|unos|unas|algunos|algunas|pocos|pocas|unos pocos|unos cuantos)\s+(horas|dias|noches|semanas|meses|anos)\b/, (m, c) => {
     const n = m[1] === 'un par de' ? 2 : 3;
     return m[2] === 'horas' ? { date: c.today, prec: 'day' } : m[2] === 'meses' ? { ...ago(n, 'mes', true, c.today), prec: 'month' } : { ...ago(n, m[2], true, c.today) };
   }],
@@ -189,6 +189,21 @@ const RULES = [
   [new RegExp(`\\b(?:desde los|a los|con|cuando tenia|tenia)\\s+${VAGUE}${NUM}\\s+anos\\b`), (m, c, text) => {
     if (!isDay(c.birth) || /\b(madre|padre|abuel[oa]s?|herman[oa]s?|ti[oa]s?|hij[oa]s?|prim[oa]s?|suegr[oa]s?|marido|mujer|pareja)\b/.test(text.slice(Math.max(0, m.index - 90), m.index).split(/[.;]/).pop())) return null;
     const y = Number(c.birth.slice(0, 4)) + count(m[2]);
+    return y <= Number(c.today.slice(0, 4)) ? ofYear(y, c.today) : null;
+  }],
+  // entre 2010 y 2012 · de 2010 a 2012 · del 2010 al 2012: the year it began (it is said as a year, nothing finer)
+  [/\b(?:entre|desde|del?)\s+(?:el\s+)?((?:19|20)\d{2})\s+(?:y|al?|hasta)\s+(?:el\s+)?((?:19|20)\d{2})\b/, (m, c) => (Number(m[1]) <= Number(m[2]) && Number(m[1]) <= Number(c.today.slice(0, 4)) ? ofYear(Number(m[1]), c.today) : null)],
+  // en los 90 · en los años ochenta · a finales de los 70: the middle of those ten years (their start or end if said)
+  [new RegExp(`\\b(?:(principios|comienzos|mediados|finales)\\s+de\\s+|en\\s+|por\\s+|durante\\s+)(?:los|los anos|la decada de los?)\\s+(?:anos\\s+)?(?:([4-9]0)|(${Object.keys(TENS).filter((t) => t !== 'treinta').join('|')}))\\b(?!\\s+(?:anos|kilos|dias|mg|grados|euros|minutos|y\\b))`), (m, c) => {
+    const tens = m[2] ? Number(m[2]) : TENS[m[3]];
+    const y = 1900 + tens + (/^(princ|comien)/.test(m[1] || '') ? 1 : /^final/.test(m[1] || '') ? 8 : 5);
+    return y <= Number(c.today.slice(0, 4)) ? ofYear(y, c.today) : null;
+  }],
+  // de pequeño · de niña · de adolescente · de joven (only with a birth date, and only about this person): a year around then
+  [/\b(?:de|desde|cuando era|siendo)\s+(?:muy\s+)?(bebe|pequen[oa]|nin[oa]|crio|cria|chic[oa]|chaval|chavala|adolescente|joven|jovencit[oa])\b/, (m, c, text) => {
+    if (!isDay(c.birth) || /\b(madre|padre|abuel[oa]s?|herman[oa]s?|ti[oa]s?|hij[oa]s?|prim[oa]s?|suegr[oa]s?|marido|mujer|pareja)\b/.test(text.slice(Math.max(0, m.index - 90), m.index).split(/[.;]/).pop())) return null;
+    const age = m[1] === 'bebe' ? 1 : /^(adolesc|chaval)/.test(m[1]) ? 15 : /^joven/.test(m[1]) ? 20 : 7;
+    const y = Number(c.birth.slice(0, 4)) + age;
     return y <= Number(c.today.slice(0, 4)) ? ofYear(y, c.today) : null;
   }],
   // en 2015 · desde el 2019 · en el año 2015 (never «de 2000 mg»)

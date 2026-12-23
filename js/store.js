@@ -2,7 +2,7 @@
 // and suggested tests are only added, and a test's status keeps its own dated history.
 
 import { num, isDay, isWhen, isStamp } from './dom.js';
-import { readWhole } from './ficha.js';
+import { readWhole, joinTexts } from './ficha.js';
 import { INTENSITY, DOC_TYPES, KINDS, TRIGGERS, URGENCY, FICHA_FIELDS, MEASURE_INPUTS, AXIS, EVIDENCE } from './model.js';
 import { moment, PRECS } from './when.js';
 import { pniAnswers } from './pni.js';
@@ -151,7 +151,7 @@ const SHAPE = {
   // An aclaración; or, with `voice`, the text of an audio that was saved without it and transcribed afterwards.
   addenda: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), entryId: txt(d.entryId), host: txt(d.host), pid: txt(d.pid), text: txt(d.text), at: saved(d, 'at'), by: txt(d._by), voice: d.voice === true, clip: txt(d.clip), auto: txt(d.auto), date: when(d.date), prec: oneOf(d.prec, PRECS, 'day') }),
   analyses: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), pid: txt(d.pid), createdAt: saved(d, 'createdAt'), trigger: oneOf(d.trigger, TRIGGERS, 'manual'), question: txt(d.question), askedBy: txt(d.askedBy), requestIds: txts(d.requestIds), entryIds: Array.isArray(d.entryIds) ? txts(d.entryIds) : null, covers: stamp(d.covers), result: result(d.result) }),
-  requests: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), pid: txt(d.pid), question: txt(d.question).slice(0, 1500), createdAt: saved(d, 'createdAt'), by: txt(d._by) }),
+  requests: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), pid: txt(d.pid), question: txt(d.question).slice(0, 8000), fromClip: txt(d.fromClip), createdAt: saved(d, 'createdAt'), by: txt(d._by) }),
   tests: (d) => ({ ...d, fromDb: !!stamp(d._at), pid: txt(d.pid), name: txt(d.name), why: txt(d.why), who: txt(d.who), priority: oneOf(d.priority, LEVELS, 'media'), status: oneOf(d.status, STATUS, 'pendiente'), statusAt: stamp(d.statusAt), createdAt: saved(d, 'createdAt'), history: objs(d.history).map((x) => ({ status: oneOf(x.status, STATUS, 'pendiente'), at: stamp(x.at) })) }),
 };
 
@@ -185,6 +185,15 @@ function said() {
   for (const a of S.addenda) if (a.voice && a.clip) { const k = a.host || a.entryId; if (!map.has(k)) map.set(k, []); map.get(k).push(a); }
   for (const list of map.values()) list.sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.id.localeCompare(b.id));
   saidMemo = { list: S.addenda, map };
+  return map;
+}
+let clipMemo = { list: null, map: null };
+/** The first transcript saved for each audio, whatever document it was saved under. */
+function saidClip() {
+  if (clipMemo.list === S.addenda) return clipMemo.map;
+  const map = new Map();
+  for (const a of [...S.addenda].sort((x, y) => (x.at || '').localeCompare(y.at || '') || x.id.localeCompare(y.id))) if (a.voice && a.clip && !map.has(a.clip)) map.set(a.clip, a);
+  clipMemo = { list: S.addenda, map };
   return map;
 }
 const firstSaid = (id, audio, needs) => {
@@ -230,6 +239,9 @@ export function voiceOf(doc) {
   const audio = doc?.audio || [];
   if (!audio.length) return { pending: [], late: [] };
   const mine = firstSaid(doc.id, audio, mute);
+  // The same audio may be kept by two documents (a question, and the valoración that answered it): put into words
+  // under either, it is heard in both.
+  for (const c of audio) if (mute(c) && !mine.has(c.id)) { const t = saidClip().get(c.id); if (t) mine.set(c.id, t); }
   return { pending: audio.filter((c) => mute(c) && !mine.has(c.id)), late: [...mine.values()] };
 }
 /**
@@ -239,8 +251,10 @@ export function voiceOf(doc) {
 export function unheardClips(pid) {
   const out = [];
   for (const e of S.entries) if (e.pid === pid) for (const id of e.voice?.pending || []) out.push({ coll: 'entries', doc: e, clip: e.audio.find((c) => c.id === id) });
+  // Each audio is counted once, by its own id: a question's audio is also kept by the valoración that answered it.
+  const seen = new Set(out.map((u) => u.clip?.id));
   for (const coll of ['fichas', 'addenda', 'requests', 'analyses']) {
-    for (const d of S[coll]) if (d.pid === pid && d.audio?.length && !d.voice) for (const clip of voiceOf(d).pending) out.push({ coll, doc: d, clip });
+    for (const d of S[coll]) if (d.pid === pid && d.audio?.length && !d.voice) for (const clip of voiceOf(d).pending) { if (seen.has(clip.id)) continue; seen.add(clip.id); out.push({ coll, doc: d, clip }); }
   }
   return out;
 }
@@ -273,6 +287,8 @@ function subscribe() {
     }).filter((doc) => doc && (!KEEP[name] || KEEP[name](doc)));
     if (name === 'entries') R.entries = list; else S[name] = list;
     if (name === 'entries' || name === 'addenda') hear();
+    // Something written by an account this page has not heard of (approved a moment ago): its name is asked for now.
+    if (S.source?.names && S.names && list.some((doc) => doc.by && !S.names.has(doc.by))) namesSoon();
     got.add(name);
     S.dead = false;   // data arrived: whatever failed before has recovered
     if (!snap.metadata?.fromCache) fresh.add(name);
@@ -335,7 +351,38 @@ export const profilesSorted = () => [...S.profiles].sort(oldestFirst('createdAt'
 export const fichaVersions = (pid) => S.fichas.filter((f) => f.pid === pid).sort((a, b) => (b.savedAt || '').localeCompare(a.savedAt || ''));
 export const ficha = (pid) => fichaVersions(pid)[0] || null;
 /** The latest ficha for reading: with whatever a version saved in the same instant added, even if no one has opened the ficha since. */
-export const fichaWhole = (pid) => { const vs = fichaVersions(pid); return vs[0] ? { ...vs[0], data: fichaData(readWhole(vs)) } : null; };
+export const fichaWhole = (pid) => {
+  const vs = fichaVersions(pid);
+  if (!vs[0]) return null;
+  const data = fichaData(readWhole(vs));
+  // …and with what an audio of the ficha said, when it was put into words but could not be written into its field yet.
+  for (const t of fichaOwed(pid)) data[t.field] = joinTexts(data[t.field], t.text);
+  return { ...vs[0], data };
+};
+/**
+ * Texts that belong in a field of the ficha and are not there: an audio told for that field (or as the answer to one
+ * of the ficha's questions) was transcribed afterwards, and the new version of the ficha did not get saved (the
+ * connection fell between the two writes, or the text did not fit). [{ id, field, text }]. A version that takes one
+ * in names it in `over`, so it is never added twice, not even if someone removes that text later.
+ */
+export function fichaOwed(pid) {
+  const vs = fichaVersions(pid);
+  if (!vs.length) return [];
+  const done = new Set(vs.flatMap((v) => v.over || []));
+  const byId = new Map(vs.map((v) => [v.id, v]));
+  const whole = readWhole(vs) || {};
+  const out = [];
+  for (const t of S.addenda) {
+    if (!t.voice || t.pid !== pid || !t.text || done.has(t.id)) continue;
+    const host = byId.get(t.entryId) || S.entries.find((e) => e.id === t.entryId && e.kind === 'interview');
+    const slot = host?.audio?.find((c) => c.id === t.clip)?.slot || '';
+    const id = slot.startsWith('f:') ? slot.slice(2) : slot.startsWith('qa:ficha-') ? slot.slice(9) : '';
+    if (!FICHA_FIELDS.some((f) => f.id === id && f.type === 'text')) continue;
+    if (String(whole[id] || '').includes(t.text.trim())) continue;
+    out.push({ id: t.id, field: id, text: t.text.trim() });
+  }
+  return out;
+}
 export const entriesOf = (pid) => S.entries.filter((e) => e.pid === pid).sort(byNewest);
 export const entry = (id) => S.entries.find((e) => e.id === id) || null;
 /** Aclaraciones of an entry, oldest first. Older notebooks kept them inside the entry itself. */
@@ -429,6 +476,7 @@ function local(collection, id, data) {
 
 // A write that failed may have arrived all the same (the reply was lost on the way). Saving the same thing again
 // uses the same id and the same data, so it can never be stored twice.
+const done = new Map();    // explicit id → the content this page saved under it
 const tries = new Map();   // collection + content → { id, data }
 const WHEN_SAVED = ['createdAt', 'savedAt', 'at'];
 const content = (collection, data) => collection + '|' + sig(Object.fromEntries(Object.entries(data).filter(([k]) => !WHEN_SAVED.includes(k))));
@@ -436,14 +484,22 @@ const content = (collection, data) => collection + '|' + sig(Object.fromEntries(
 async function create(collection, data, id) {
   if (!S.db) throw { code: 'nodb' };
   const key = content(collection, data);
-  const before = id ? null : tries.get(key);
-  if (before) data = before.data;
+  // A try that failed (or whose reply was lost) is repeated with the very same document, hour included: the database
+  // then sees it is the same and says «saved», never «already there with another text».
+  const slot = id ? '#' + id : key;
+  // Asked again to save what this page has already saved under that id (the second write of a pair failed, and the
+  // whole step is being repeated): it is there, and nothing is sent.
+  if (id && done.get(id) === key) return id;
+  const before = tries.get(slot);
+  if (before && before.key === key) data = before.data;
   const ref = S.db.collection(collection).doc(id || before?.id);   // one id, so a retried write cannot duplicate
   try { await guard(() => ref.set(data)); } catch (e) {
-    if (!id) tries.set(key, { id: ref.id, data });
+    tries.set(slot, { id: ref.id, data, key });
+    if (tries.size > 200) tries.delete(tries.keys().next().value);
     throw e;
   }
-  tries.delete(key);
+  tries.delete(slot);
+  if (id) { done.set(id, key); if (done.size > 300) done.delete(done.keys().next().value); }
   local(collection, ref.id, data);
   return ref.id;
 }
@@ -463,7 +519,7 @@ export const updateEntry = (id, data) => patch('entries', id, data);
 /** With an id, saving it again (after an error) cannot make a second copy. */
 export const addAnalysis = (data, id) => create('analyses', { ...data, createdAt: nowISO() }, id);
 export const newDocId = () => newId();
-export const addRequest = (pid, question, audio = []) => create('requests', { pid, question, createdAt: nowISO(), ...(audio.length ? { audio } : {}) });
+export const addRequest = (pid, question, audio = [], id, extra = {}) => create('requests', { pid, question, createdAt: nowISO(), ...extra, ...(audio.length ? { audio } : {}) }, id);
 
 /** Each aclaración is its own document, so two people adding one at once never overwrite each other. */
 export const addAddendum = (entryId, pid, text, audio = []) => create('addenda', { entryId, pid, text, at: nowISO(), ...(audio.length ? { audio } : {}) });
@@ -506,6 +562,9 @@ export function plainError(m) {
 
 // ---------- Who wrote it ----------
 /** Names of approved accounts, to say who wrote what. Loaded from the source; empty in a notebook without accounts. */
+let namesAt = 0;
+/** Reads the names again, at most once every few seconds. */
+function namesSoon() { if (Date.now() - namesAt > 8000) { namesAt = Date.now(); loadNames(); } }
 export async function loadNames() {
   if (!S.source?.names) return;
   try {
@@ -520,7 +579,9 @@ export function byText(item) {
   // Only what the database says has no account behind it was written from the Claude notebook.
   if (!item?.by) return item?.fromDb ? `el cuaderno de Claude${OWNER_NAME ? ' de ' + OWNER_NAME : ''}` : '';
   const name = S.names?.get(item.by);
-  if (!name) return 'alguien que ya no tiene acceso';
+  // An account this page has not heard of yet (approved a moment ago, or removed since): the names are read again,
+  // at most once every few seconds, and meanwhile nothing is claimed about that person.
+  if (!name) { namesSoon(); return 'otra persona'; }
   return name.length > 40 ? name.slice(0, 39) + '…' : name;
 }
 

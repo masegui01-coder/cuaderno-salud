@@ -10,7 +10,7 @@ import {
 } from './model.js';
 import { withVoice, canVoice, clipsOf, hasClips, saveClips, dropClips, restoreClips, player, hush, storedClips } from './audio.js';
 import { whenField, guessWhen, fmtWhen } from './when.js';
-import { alertFor } from './alerts.js';
+import { alertFor, alertForMeasure } from './alerts.js';
 import { pniAreas, pniTop, pniCount } from './pni.js';
 import { personFields, byNode } from './views.js';
 
@@ -87,17 +87,61 @@ export function openDialog({ title, wide, onBack, build, key, dirty, onDiscard, 
   return api;
 }
 
-/** Shows progress on a button without disabling it, so keyboard focus stays where it is. */
+// ---------- One lock for every save ----------
+// While something is being saved, what is being saved cannot change: whatever was typed, recorded or attached after
+// pressing «Guardar» would not be in what was sent, and would vanish when the form closes. So the form that holds the
+// pressed button is locked as a whole (it can be read and scrolled, not changed), it says so, and if the save fails it
+// opens again exactly as it was. Every save in the notebook goes through setBusy(), so every one is covered.
+const locks = new WeakMap();   // scope → what to undo
+const say$ = () => $('saving-say') || document.body.appendChild(h('div', { id: 'saving-say', class: 'sr-only', role: 'status', 'aria-live': 'polite' }));
+function lock(btn, label) {
+  const scope = btn.closest('dialog, [data-save-scope]');
+  if (!scope || locks.has(scope)) return;
+  const undo = [];
+  // Everything of the form but the pressed button; the ✕ in the head stays, and answers «se está guardando».
+  const parts = [];
+  const collect = (box) => { for (const el of box.children) { if (el === btn) continue; if (el.contains(btn)) collect(el); else parts.push(el); } };
+  if (scope.matches('dialog')) for (const box of scope.querySelectorAll(':scope > .dlg-body, :scope > .dlg-foot')) { if (box.contains(btn)) collect(box); else parts.push(box); }
+  else collect(scope);
+  const had = scope.contains(document.activeElement) && document.activeElement !== btn;
+  for (const el of parts) { if (!el.inert) { el.inert = true; undo.push(() => { el.inert = false; }); } }
+  // (belt and braces: a field that cannot be written in even by something that ignores `inert`)
+  for (const el of scope.querySelectorAll('textarea, input, select')) {
+    if (el.matches('textarea, input:not([type=file]):not([type=radio]):not([type=checkbox]):not([type=range])')) { if (!el.readOnly) { el.readOnly = true; undo.push(() => { el.readOnly = false; }); } }
+    else if (!el.disabled) { el.disabled = true; undo.push(() => { el.disabled = false; }); }
+  }
+  scope.classList.add('is-saving');
+  scope.setAttribute('aria-busy', 'true');
+  locks.set(scope, undo);
+  if (had) btn.focus({ preventScroll: true });
+  say$().textContent = `${label || 'Guardando…'} No se puede cambiar nada hasta que termine.`;
+}
+function unlock(btn) {
+  const scope = btn.closest('dialog, [data-save-scope]');
+  const undo = scope && locks.get(scope);
+  if (!undo) return;
+  for (const fn of undo) fn();
+  locks.delete(scope);
+  scope.classList.remove('is-saving');
+  scope.removeAttribute('aria-busy');
+  say$().textContent = '';
+}
+
+/** Shows progress on a button (without disabling it, so keyboard focus stays where it is) and locks its form meanwhile. */
 export function setBusy(btn, on, label) {
   if (!btn) return;
+  // (a button written as icon + words gets its words wrapped once, so they can be changed)
+  if (!btn.querySelector('.lbl')) { const t = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.textContent.trim()); if (!t) return; const span = h('span', { class: 'lbl' }, t.textContent); t.replaceWith(span); }
   const lbl = btn.querySelector('.lbl');
   if (on) {
     btn.setAttribute('aria-disabled', 'true');
     btn.dataset.label ??= lbl.textContent;
     if (label) lbl.textContent = label;
+    lock(btn, label);
   } else {
     btn.removeAttribute('aria-disabled');
     if (btn.dataset.label != null) { lbl.textContent = btn.dataset.label; delete btn.dataset.label; }
+    unlock(btn);
   }
 }
 export const isBusy = (btn) => btn?.getAttribute('aria-disabled') === 'true';
@@ -110,6 +154,36 @@ export const alertBox = (a, onClose) => h('div', { class: 'urg u-urgente red-fla
 // Every text box of the notebook is watched while someone writes in it, wherever it is: what sounds like an emergency is
 // answered under the box itself. Closing the warning keeps it closed for that box.
 const flags = new WeakMap();   // textarea → { slot, shown, closed }
+/**
+ * A box that holds so many characters and no more: the browser simply stops writing, and cuts what is pasted, without
+ * a word. Here it is said, under the box, at the moment it happens: how much did not fit and what to do with it.
+ */
+export function watchLimits() {
+  const notes = new WeakMap();
+  const say = (el, text) => {
+    let n = notes.get(el);
+    if (!text) { n?.remove(); return; }
+    if (!n) { n = h('span', { class: 'limit-note', role: 'status' }); notes.set(el, n); }
+    n.textContent = text;
+    if (!n.isConnected) (el.closest('.with-voice') || el).after(n);
+  };
+  const max = (el) => ((el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text')) && el.maxLength > 0 ? el.maxLength : 0);
+  const where = (el) => (el.closest('#ficha-form') ? 'Lo demás, escríbelo más corto o añádelo como una nota.' : 'Guarda esto y sigue en otra anotación o en una aclaración.');
+  document.addEventListener('paste', (e) => {
+    const el = e.target, m = max(el);
+    if (!m) return;
+    const text = (e.clipboardData?.getData('text') || '').replace(/\r\n/g, '\n');
+    const room = m - (el.value.length - Math.abs((el.selectionEnd ?? 0) - (el.selectionStart ?? 0)));
+    if (text.length > room) setTimeout(() => { el.dataset.cut = '1'; say(el, `Lo que has pegado no cabía entero: se han quedado fuera los últimos ${text.length - room} caracteres (aquí caben ${m}). ${where(el)}`); }, 0);
+  }, true);
+  document.addEventListener('input', (e) => {
+    const el = e.target, m = max(el);
+    if (!m) return;
+    if (el.value.length >= m) { if (!el.dataset.cut) say(el, `Has llegado al máximo de este cuadro (${m} caracteres): lo que escribas ahora no entra. ${where(el)}`); }
+    else if (e.inputType !== 'insertFromPaste') { delete el.dataset.cut; say(el, ''); }
+  }, true);
+}
+
 export function watchFlags() {
   const look = (e) => {
     const el = e.target;
@@ -283,6 +357,7 @@ export function openAdd(pid, startKind) {
     drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); add(e.dataTransfer?.files || []); });
 
     function add(files) {
+      if (isBusy($('add-save'))) return;   // being saved: what is sent cannot grow now
       const bad = [];
       let full = false;
       for (const f of files) {
@@ -337,16 +412,29 @@ export function openAdd(pid, startKind) {
   }
 
   function measureForm() {
-    const body = h('div', { class: 'stack', style: 'gap:20px', oninput: keep },
+    // A number that cannot wait is answered here and now, like a text that sounds like an emergency.
+    const slot = h('div', { class: 'flag-slot', id: 'mea-flag' });
+    let shown = '';
+    const read = () => Object.fromEntries(MEASURE_INPUTS.map((m) => [m.id, num($(`mea-${m.id}`)?.value)]).filter(([, v]) => v != null));
+    const look = () => {
+      const a = alertForMeasure(read(), { birth: ficha(pid)?.data?.birth });
+      const key = a ? a.title + a.text : '';
+      if (key === shown) return;
+      shown = key;
+      slot.replaceChildren(a ? alertBox(a) : '');
+    };
+    const body = h('div', { class: 'stack', style: 'gap:20px', oninput: (e) => { keep(e); look(); } },
       h('p', { class: 'muted t-small' }, 'Rellena solo lo que hayas medido.'),
       h('div', { class: 'grid2 keep2' }, MEASURE_INPUTS.map((m) => field(`mea-${m.id}`, m.label,
         h('div', { class: 'with-unit' },
           h('input', { class: 'input', id: `mea-${m.id}`, type: 'number', inputmode: 'decimal', min: m.min, max: m.max, step: m.step || '1', 'data-guard': '', value: draft(`mea-${m.id}`) }),
           h('span', { class: 'unit' }, m.unit))))),
+      slot,
       h('div', { class: 'grid2' },
         field('mea-when', 'Cuándo', h('input', { class: 'input', id: 'mea-when', type: 'datetime-local', value: nowLocalInput(), max: todayISO() + 'T23:59' })),
         field('mea-note', 'Nota (opcional)', h('input', { class: 'input', id: 'mea-note', type: 'text', maxlength: '200', 'data-guard': '', value: draft('mea-note'), placeholder: 'En reposo, tras caminar, en ayunas…' }))),
       errorBox('add-error'));
+    setTimeout(look, 0);   // a draft that comes back with such a value says it at once
     return {
       title: 'Medición',
       body,

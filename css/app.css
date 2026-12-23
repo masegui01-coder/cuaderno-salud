@@ -213,7 +213,10 @@ body { overflow-wrap: anywhere; }
 .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* With very large text the bottom bar keeps whole labels: they grow as far as the width allows. */
 /* In the bottom bar a label stays whole: it grows with the text size as far as its quarter of the width allows. */
-@media (max-width: 719px) { .nav-label { white-space: nowrap; overflow: visible; text-overflow: clip; font-size: min(.75rem, calc((100vw - 16px) / 30)); } }
+/* Never under 12 px (Material's label size): where the longest word would not fit at that size, it is shortened. */
+@media (max-width: 719px) { .nav-label { white-space: nowrap; overflow: visible; text-overflow: clip; font-size: max(12px, min(.75rem, calc((100vw - 16px) / 30))); } }
+.nl-short { display: none; }
+@media (max-width: 367px) { .nl-full { display: none; } .nl-short { display: inline; } }
 .nav-pill { position: relative; display: grid; place-items: center; width: 56px; height: 32px; border-radius: var(--r-full); transition: background .2s var(--ease); overflow: hidden; }
 .nav-item:hover .nav-pill { background: color-mix(in oklch, var(--on-surface) 8%, transparent); }
 .nav-item[aria-current="page"] { color: var(--on-surface); font-weight: 700; }
@@ -620,7 +623,7 @@ dialog.dlg::backdrop { background: var(--scrim); animation: fade .25s; }
 @media (max-width: 419px) { .option { min-height: 0; } }
 
 .drop {
-  display: grid; gap: 8px; justify-items: center; text-align: center; padding: 28px 16px;
+  display: grid; gap: 8px; justify-items: center; text-align: center; padding: 28px 16px; min-width: 0; max-width: 100%;
   border: 2px dashed var(--outline); border-radius: var(--r-l); background: var(--surface); color: var(--on-surface-variant);
   transition: background .2s, border-color .2s;
 }
@@ -1053,3 +1056,24 @@ dialog[data-key="voz"] .dlg-foot .btn { flex: 1 1 auto; }
   .big-text .stage { padding-bottom: calc(var(--bar) + 56px + 48px); }
   .big-text body[data-view="ficha"] .stage, .big-text[data-view="ficha"] .stage { padding-bottom: calc(var(--bar) + 104px); }
 }
+
+/* A form that is being saved: it can be read, not changed, and it looks so. */
+.is-saving > .dlg-body, .is-saving[data-save-scope] > :not(.savebar) { opacity: .62; transition: opacity .15s; }
+.is-saving > .dlg-body { cursor: progress; }
+
+/* With very large text a long word breaks at a syllable, with its hyphen, never in the middle of one («docu-mento»). */
+.big-text body { hyphens: auto; -webkit-hyphens: auto; }
+.big-text .drop { padding: 20px 8px; }
+.big-text .dlg-body { padding-inline: 16px; }
+
+/* A box that is full says so, under it. */
+.limit-note { display: block; margin-top: 4px; color: var(--error); font-size: .8125rem; font-weight: 700; }
+/* Very large text on a narrow phone: a button's label may take two lines rather than push its box past the edge. */
+.big-text .drop .btn { white-space: normal; min-width: 0; max-width: 100%; text-align: center; padding-inline: 12px; }
+.big-text .drop .row { min-width: 0; max-width: 100%; }
+.big-text .dlg-body > .stack, .big-text .dlg-body form.stack { grid-template-columns: minmax(0, 1fr); }
+.picked { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.picked li { min-width: 0; }
+.big-text .picked li { flex-wrap: wrap; }
+.big-text .picked li span.name { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
+.big-text .picked li .icon-btn { margin-left: auto; }

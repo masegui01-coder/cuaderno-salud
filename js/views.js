@@ -4,7 +4,7 @@ import { h, icon, field, fmtDate, fmtDateTime, relDay, dayParts, ageFrom, initia
 import { S, later, laterText, pendingFor, profile, profilesSorted, ficha, fichaVersions, entriesOf, analysesOf, testsOf, labSeries, pniOf, byText, voiceOf, unheardClips } from './store.js';
 import { U, actions, assetUrl, busy, drafts } from './core.js';
 import { fmtWhen } from './when.js';
-import { withVoice, canVoice, storedClips } from './audio.js';
+import { withVoice, canVoice, storedClips, clipsOf } from './audio.js';
 import { pniCount, pniTotal } from './pni.js';
 import { claudeAsks } from './guion.js';
 import {
@@ -541,7 +541,7 @@ export function viewHistorial(pid, anim) {
 export function viewValoraciones(pid, anim) {
   const list = analysesOf(pid);
   const ask = S.sample || later()
-    ? (S.canWrite ? h('form', { class: 'card stack', onsubmit: (e) => { e.preventDefault(); actions.requestAnalysis(pid, drafts.get(pid, 'ask-q').trim()); } },
+    ? (S.canWrite ? h('form', { class: 'card stack', 'data-save-scope': '', onsubmit: (e) => { e.preventDefault(); actions.requestAnalysis(pid, drafts.get(pid, 'ask-q').trim()); } },
       h('div', { class: 'field' },
         h('label', { for: 'ask-q' }, '¿Quieres preguntar algo concreto?'),
         withVoice(h('textarea', { id: 'ask-q', maxlength: '1500', 'aria-describedby': 'ask-hint', placeholder: 'Por ejemplo: ¿puede tener relación el dolor de espalda con los gases? (opcional)', value: drafts.get(pid, 'ask-q'), oninput: (e) => drafts.set(pid, 'ask-q', e.target.value) }),
@@ -605,17 +605,29 @@ function fichaField(field$, value, pid, conflict = null, current = null) {
 
 // Two texts for one field, saved or written at the same time: both are shown, and the person decides.
 export function fichaConflict(field$, c, pid, current) {
-  const who = byText(current);
+  // Whose each text is. The one in the form («arriba») is this person's own, unless it came from a version that
+  // someone saved at the same moment as the latest one: then it is that person's, and it is said by name.
+  const fromId = U.fichaDrafts[pid]?.from?.[field$.id];
+  const other = fromId ? fichaVersions(pid).find((v) => v.id === fromId) : null;
+  const me = U.me?.id || '';
+  const name = (v) => (v?.by && v.by === me ? '' : byText(v) || 'otra persona');   // '' means «you»
+  const up = other ? name(other) : '', down = name(current);
   const theirs = fieldText(field$, field$.type === 'number' ? Number(c.theirs) : c.theirs);
   const pick = (choice, label, cls = '') => h('button', { type: 'button', class: 'btn small ' + cls, 'data-fk': `fc-${field$.id}-${choice}`, onclick: () => actions.settleFicha(pid, field$.id, choice) }, label);
+  const when = current?.savedAt ? ` (${fmtDateTime(current.savedAt)})` : '';
+  const title = other
+    ? `Este apartado lo guardaron dos personas a la vez: ${up || 'tú'} y ${down || 'tú'}${when}.`
+    : `Este apartado lo ha cambiado también ${down || 'otra persona'}${when}.`;
+  const theirLabel = down ? `Texto de ${down}: ` : 'Tu texto guardado: ';
+  const upLabel = !other ? (c.mine ? 'El tuyo es el que está arriba.' : 'Tú lo has dejado vacío.') : c.mine ? `El de arriba es ${up ? 'el de ' + up : 'el tuyo'}.` : `${up || 'Tú'} lo ${up ? 'dejó' : 'dejaste'} vacío.`;
   return h('div', { class: 'ficha-conflict notice warn', id: `ficha-${field$.id}-conflict`, role: 'group', 'aria-label': `Dos textos para «${field$.label}»` }, icon('group'),
     h('div', { class: 'stack tight', 'data-theirs': c.theirs },
-      h('b', null, `Este apartado lo ha cambiado también ${who || 'otra persona'}${current?.savedAt ? ` (${fmtDateTime(current.savedAt)})` : ''}.`),
-      c.theirs ? h('span', null, 'Su texto: ', h('span', { class: 'quote' }, theirs)) : h('span', null, 'Lo ha dejado vacío.'),
-      h('span', { class: 't-small' }, c.mine ? 'El tuyo es el que está arriba. No se guarda nada hasta que elijas.' : 'Tú lo has dejado vacío. No se guarda nada hasta que elijas.'),
+      h('b', null, title),
+      c.theirs ? h('span', null, other ? theirLabel : 'Su texto: ', h('span', { class: 'quote' }, theirs)) : h('span', null, `${other && !down ? 'Tú lo dejaste' : 'Lo ha dejado'} vacío.`),
+      h('span', { class: 't-small' }, `${upLabel} No se guarda nada hasta que elijas.`),
       h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
-        pick('mine', c.mine ? 'Dejar el de arriba' : 'Dejarlo vacío', 'tonal'),
-        pick('theirs', c.theirs ? 'Poner el suyo' : 'Dejarlo vacío'),
+        pick('mine', c.mine ? (other && up ? `Dejar el de ${up}` : 'Dejar el de arriba') : 'Dejarlo vacío', 'tonal'),
+        pick('theirs', c.theirs ? (other ? (down ? `Poner el de ${down}` : 'Poner el tuyo') : 'Poner el suyo') : 'Dejarlo vacío'),
         field$.type === 'text' && c.mine && c.theirs ? pick('both', 'Juntar los dos') : null)));
 }
 
@@ -637,13 +649,16 @@ export function viewFicha(pid, anim) {
   // what the person changed stays, everything else shows the latest, and what both changed is asked about.
   if (S.canWrite) actions.foldFicha(pid);
   const st = S.canWrite ? actions.fichaSync(pid) : { data: current?.data || {}, conflicts: [], dirty: false };
-  const data = st.data, dirty = st.dirty;
+  // An audio that waits for one of the fields is something to save too: the button says so.
+  const told$ = FICHA_FIELDS.some((f) => f.type === 'text' && clipsOf(pid, 'ficha-' + f.id).length);
+  const data = st.data, dirty = st.dirty || told$;
+  if (S.canWrite && !st.dirty) actions.owedSoon(pid);
   const conflicts = new Map(st.conflicts.map((c) => [c.field, c]));
   const readOnly = !S.canWrite && h('div', { class: 'stack', style: 'gap:16px' }, FICHA.map((section) => h('section', { class: 'form-sec' },
     h('h2', { class: 't-title sec-title' }, icon(section.icon), section.sec),
     h('dl', { class: 'dl' }, section.fields.map((f) => [h('dt', null, f.label), h('dd', { class: 'quote' }, fieldText(f, data[f.id]) || '—')])))));
   const form = readOnly || h('form', {
-    id: 'ficha-form', class: 'stack', style: 'gap:16px', novalidate: true,
+    id: 'ficha-form', class: 'stack', style: 'gap:16px', novalidate: true, 'data-save-scope': '',
     oninput: (e) => actions.fichaChanged(pid, e.currentTarget),
     onsubmit: (e) => { e.preventDefault(); actions.saveFicha(pid, e.currentTarget); },
   },

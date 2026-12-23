@@ -206,7 +206,7 @@ export function openAssistant(pid) {
       fill[x.ficha] = f.type === 'select' ? f.options.find(([, t]) => t === x.a)?.[0] : x.value || x.a;
     }
     try {
-      const qa = st.qa.slice(0, MAX_QA);
+      const qa = st.qa;   // every answer given: none is left out for being one too many
       const audio = await sounds(qa);
       await actions.saveInterview(pid, qa.map((x) => ({ id: x.id, q: x.q, a: x.a, ...(moment(x) || {}) })), fill, audio, Object.fromEntries(qa.filter((x) => x.ficha).map((x) => [x.id, x.ficha])));
       closed = true;

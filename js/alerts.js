@@ -2,7 +2,14 @@
 // emergency is answered here and at once, by fixed rules. A rule can only add a warning; it never says all is well.
 // When in doubt it warns: the warning can be closed, a missed emergency cannot be undone.
 
-const plain = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ');
+// How people really write on a phone, in a hurry: the usual slips are read as the word they stand for.
+const SLIPS = [
+  [/\bdesmall/g, 'desmay'], [/\b(se|me|le|te|nos) a (\w+(?:ado|ido|to|cho))\b/g, '$1 ha $2'], [/^a (\w+(?:ado|ido))\b/g, 'ha $1'], [/\bh?aog/g, 'ahog'], [/\bhaog/g, 'ahog'], [/\benfart/g, 'infart'], [/\binfalto/g, 'infarto'], [/\bh?ictu\b/g, 'ictus'], [/\bhictus\b/g, 'ictus'],
+  [/\bco[mn][bv]ul[sc]i/g, 'convulsi'], [/\bbomit/g, 'vomit'], [/\bemorragi/g, 'hemorragi'], [/\binconcient/g, 'inconscient'], [/\bcabesa\b/g, 'cabeza'], [/\bcora[sz]on\b/g, 'corazon'],
+  [/\bconosimiento\b/g, 'conocimiento'], [/\bsui[sz]id/g, 'suicid'], [/\brespirasion\b/g, 'respiracion'], [/\brrespir/g, 'respir'], [/\bpexo\b/g, 'pecho'], [/\bsangrr/g, 'sangr'],
+  [/\balerjia/g, 'alergia'], [/\bparali[sz]ad/g, 'paralizad'], [/\bopre[sc]ion\b/g, 'opresion'], [/\bpre[sc]ion\b/g, 'presion'], [/\bhaora\b/g, 'ahora'], [/\bq\b/g, 'que'], [/\bxq\b/g, 'porque'],
+];
+const plain = (s) => SLIPS.reduce((t, [re, to]) => t.replace(re, to), String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' '));
 
 const CALL_112 = { tel: '112', icon: 'emergency', title: 'Esto puede ser urgente: llama al 112', text: 'Si está pasando ahora, llama ya o ve a urgencias. No esperes a que Claude lo lea.' };
 const CALL_024 = { tel: '024', icon: 'emergency', title: 'No estás a solas: llama al 024', text: 'Es gratis, confidencial y atiende las 24 horas. Si hay peligro ahora mismo, llama al 112.' };
@@ -24,8 +31,9 @@ const DAZED = '(?:vomit\\w+|no recuerd\\w+|no (?:se|me) acuerd\\w+|confus[oa]|de
 const LANGS = '(?:ingles|frances|aleman|italiano|portugues|chino|arabe|ruso|rumano|euskera|catalan|gallego|valenciano|espanol|castellano|idiomas?|en publico|delante de|por telefono|con (?:el|la|mi|su|ell[oa]s?|nadie|gente)|de (?:esto|eso|ello|mi|el tema))';
 const TONGUES = 'bien(?! ' + LANGS + ')|claro|casi|apenas|nada|normal|con normalidad|y|ni|desde|de repente|de golpe|ahora|hoy|ni moverme';
 
-// «El pecho» is also the breast: nursing and the period are told apart from the heart by what is said around it.
-const BREAST = /\b(?:dar de mamar|d(?:ar|oy|a|ando)(?:le)? (?:el )?pecho|lactancia|amamant\w+|mastitis|pezon(?:es)?|(?:la|con la|de la|mi) regla|menstruaci\w+|(?:el|mi|con el) periodo|premenstrual|sujetador|(?:bulto|nodulo|quiste) en (?:el|un|mi) pecho)\b/;
+// «El pecho» is also the breast: nursing and the period are told apart from the heart by what is said around it
+// (and what weighs on it may be a rucksack).
+const BREAST = /\b(?:mochila|bolso|portabebes|dar de mamar|lactar|lactando|mamar|(?:dar|doy|da|dando)(?:le)? (?:la )?teta|subida de la leche|sacaleches|ingurgitaci\w+|d(?:ar|oy|a|ando)(?:le)? (?:el )?pecho|lactancia|amamant\w+|mastitis|pezon(?:es)?|(?:la|con la|de la|mi) regla|menstruaci\w+|(?:el|mi|con el) periodo|premenstrual|sujetador|(?:bulto|nodulo|quiste) en (?:el|un|mi) pecho)\b/;
 
 /** A and B in the same sentence, whichever comes first, at most `gap` characters apart. */
 function both(a, b, gap) {
@@ -47,7 +55,7 @@ const HAS_FEVER = /(?<!\bsin )(?<!\bni )(?<!\bno tengo )(?<!\bno tiene )(?<!\bna
 const RULES = [
   [CALL_024, /\bsuicid\w*/, /\b(?:murio|fallecio|se suicido|por suicidio|suicidio de)\b/],
   // Wanting to die, said any way round: «quiero matarme», «me quiero matar», «se quiere morir», «me voy a matar».
-  [CALL_024, /\b(?:quitar(?:me|se) la vida|matarme|(?:me|se) (?:quier[oe]|quisiera|querria|gustaria|voy a|va a|dan ganas de|apetece) (?:matar|morir|suicidar)(?:me|se)?|(?:quier[oe]|quisiera|voy a|va a|pienso en|ha pensado en|he pensado en) (?:matar|morir|suicidar)(?:me|se)|no quier[oe] (?:seguir viviendo|seguir aqui|vivir(?! (?:en|con|alli|aqui en|cerca|lejos|sol[oa]|de alquiler|junt[oa]s?|del?|para)\b))|(?:quier[oe]|quisiera|me gustaria) dejar de (?:vivir|existir)|ganas de (?:morir(?:me)?|matarme|no despertar)|(?:no (?:tengo|tiene|me quedan|le quedan)|sin|he perdido las|ha perdido las|se (?:me|le) (?:han )?quita\w* las) ganas de (?:vivir|seguir(?: viviendo| adelante| aqui)?)|(?:quiero|ganas de|pienso en|pensado en) (?:desaparecer|quitarme de en medio|acabar con (?:todo|mi vida))|acabar con mi vida|hacer(?:me|se) dano|me (?:hago|he hecho) cortes|me (?:corto|he cortado|corte|estoy cortando) (?:los brazos|las munecas|las venas|las piernas|los muslos|a proposito|aposta|adrede)|cortar(?:me|se) (?:las venas|los brazos|las munecas)|autolesi\w*|mejor muert[oa]|(?:gustaria|quisiera|preferiria|desearia|querria|ojala) (?:estar|estuviera|estuviese) muert[oa]|ojala (?:me muriera|me muriese|no despertar\w*)|no (?:le |me )?(?:veo|ve|encuentro|encuentra) (?:ningun |el )?sentido a (?:la vida|mi vida|vivir|seguir)|(?:la|mi|esta) vida no tiene (?:ningun )?sentido|no (?:merece|vale) la pena (?:seguir )?(?:vivir|viviendo|seguir)|para que (?:seguir viviendo|vivir)|no (?:aguanto|puedo|soporto) mas (?:con )?(?:esta |mi )vida|(?:tirar|arrojar|lanzar)(?:me|se) (?:por|de|desde|a|al) (?:la ventana|el balcon|un balcon|un puente|el puente|las vias|tren|el tren|la azotea)|ahorcar(?:me|se)|mejor sin mi)\b/,
+  [CALL_024, /\b(?:quitar(?:me|se) la vida|matarme|(?:me|se) (?:quier[oe]|quisiera|querria|gustaria|voy a|va a|dan ganas de|apetece) (?:matar|morir|suicidar)(?:me|se)?|(?:quier[oe]|quisiera|voy a|va a|pienso en|ha pensado en|he pensado en) (?:matar|morir|suicidar)(?:me|se)|no quier[oe] (?:seguir viviendo|seguir aqui|vivir(?! (?:en|con|alli|aqui en|cerca|lejos|sol[oa]|de alquiler|junt[oa]s?|del?|para)\b))|(?:quier[oe]|quisiera|me gustaria) dejar de (?:vivir|existir)|ganas de (?:morir(?:me)?|matarme|no despertar)|(?:no (?:tengo|tiene|me quedan|le quedan)|sin|he perdido las|ha perdido las|se (?:me|le) (?:han )?quita\w* las) ganas de (?:vivir|seguir(?: viviendo| adelante| aqui)?)|(?:quiero|ganas de|pienso en|pensado en) (?:desaparecer|quitarme de en medio|acabar con (?:todo(?! (?:el|la|los|las|lo|esto de|este|esta|mi trabajo|el trabajo)\b)|mi vida))|acabar con mi vida|hacer(?:me|se) dano|me (?:hago|he hecho) cortes|me (?:corto|he cortado|corte|estoy cortando) (?:los brazos|las munecas|las venas|las piernas|los muslos|a proposito|aposta|adrede)|cortar(?:me|se) (?:las venas|los brazos|las munecas)|autolesi\w*|mejor muert[oa]|(?:gustaria|quisiera|preferiria|desearia|querria|ojala) (?:estar|estuviera|estuviese) muert[oa]|ojala (?:me muriera|me muriese|no despertar\w*)|no (?:le |me )?(?:veo|ve|encuentro|encuentra) (?:ningun |el )?sentido a (?:la vida|mi vida|vivir|seguir)|(?:la|mi|esta) vida no tiene (?:ningun )?sentido|no (?:merece|vale) la pena (?:seguir )?(?:vivir|viviendo|seguir)|para que (?:seguir viviendo|vivir)|no (?:aguanto|puedo|soporto) mas (?:con )?(?:esta |mi )vida|(?:tirar|arrojar|lanzar)(?:me|se) (?:por|de|desde|a|al) (?:la ventana|el balcon|un balcon|un puente|el puente|las vias|tren|el tren|la azotea)|ahorcar(?:me|se)|mejor sin mi)\b/,
     /\bmorir(?:me|se)? de (?:la |el )?(?:risa|verguenza|calor|hambre|sueno|ganas|frio|sed|miedo|envidia|pena|amor|asco)\b|\bmatar(?:me|se|nos)? a (?:\w+(?:ar|er|ir)|base)\b/],
   [CALL_112, new RegExp(`\\b${TOOK}\\b[^.;]{0,30}?\\b(?:${MANY} ?${PILLS}|${BOX}|${POISON}|(?:mas|demasiadas|muchas) (?:${PILLS} |dosis )?de la cuenta|(?:el doble|el triple) de (?:la dosis|${PILLS}))\\b|\\b${TOOK}\\b[^.;]{0,40}\\b${PILLS}\\b[^.;]{0,15}\\b(?:de golpe|juntas|a la vez|de una vez|seguidas)\\b|\\bsobredosis\\b|\\bse ha intoxicado\\b|\\bintoxicacion (?:con|por) (?:${PILLS}|${POISON})`), /\bque (?:me|se) tome\b|\b(?:al|este|cada|por) (?:mes|semana|ano)\b|\ba la semana\b|\b(?:gominolas|caramelos|chicles|galletas|bombones|pipas)\b/],
   // Said sideways: jumping, not waking up, wanting it all to end, cutting oneself on purpose.
@@ -74,8 +82,8 @@ const RULES = [
   // «Mi abuela tuvo un infarto» is history; «creo que me está dando un infarto» is now; «tengo miedo a un infarto» is a worry.
   [CALL_112, /\b(?:creo que|parece|puede (?:ser|que|estar)|podria|sera|esta(?:r)? (?:dando|teniendo|sufriendo)|(?:me|le) (?:esta dando|ha dado|da)|acab[ao] de|tengo|sintomas de|ahora mismo)\b[^.;]{0,30}\b(?:infarto|ictus|derrame|embolia|trombosis|apoplejia)\b|\b(?:infarto|ictus|derrame|embolia)\b[^.;]{0,15}\b(?:ahora|ahora mismo)\b/,
     /\b(?:miedo|temo|temor|pavor|panico|fobia|preocupa\w*|riesgo|prevenir|evitar|por si|antecedentes)\b[^.;]{0,30}\b(?:infarto|ictus|derrame|embolia|trombosis)\b|\bderrame\w* (?:en|de|del) (?:el |la |un |una |mi )?(?:ojo|pierna|brazo|mano|pie|rodilla|dedo|muslo|piel|golpe)\b|\bderrame (?:ocular|sinovial|articular|pleural)\b|\b(?:ojo|moraton|cardenal|hematoma)\b[^.;]{0,25}\bderrame\b|\btrombosis (?:venosa|en la pierna)\b/],
-  [CALL_112, /\b(?:me (?:estoy )?ahog(?:o|ando)(?! (?:en|con|de) (?:un vaso|deudas|trabajo|el trabajo|papeles|problemas|facturas|llanto|lagrimas|pena|mi|mis|tanto|tanta|tantas|tantos))|se (?:esta )?ahog(?:a|ando)(?! (?:en|con|de) (?:un vaso|deudas|trabajo|el trabajo|papeles|problemas|facturas|su|sus))|ahogandome|me (?:estoy )?asfixi(?:o|ando)|se (?:esta )?asfixi(?:a|ando)(?! (?:en|con|de) )|asfixiando(?:me|se)|(?:no|apenas) (?:puedo|puede|podia|consigo|consigue|logro|logra) (?:casi |ni )?(?:respirar|(?:coger|tomar|meter|pillar) (?:el )?aire)|(?:no|apenas) respir[oa]\b|respir[oa] (?:muy |bastante )?(?:mal|con (?:mucha )?dificultad)|(?:me|le) cuesta (?:mucho |bastante |un poco )?(?:respirar|coger (?:el )?aire)|(?:me|le) (?:falta|faltaba|esta faltando) (?:mucho |un poco |bastante )?(?:de )?(?:el )?(?:aire|aliento)|no (?:me|le) (?:entra|llega) (?:el )?aire|(?:me|se) (?:quedo|queda|he quedado|ha quedado) sin (?:aire|respiracion|aliento)|falta de (?:aire|aliento)|dificultad (?:para|al) respirar|labios (?:azul\w*|morad\w*)|(?:esta|se (?:esta )?pon\w+|se ha puesto|lo veo|la veo) (?:muy |todo |toda )?(?:azul|morad[oa]|amoratad[oa])|(?:se|me) (?:esta|estoy) atragantando|se ha atragantado)\b/,
-    /\b(?:respir\w+|aire) (?:bien |mal |peor |fatal )?por la nariz\b|\bnariz (?:tapada|taponada)\b|\b(?:dedos?|unas?|moraton|moratones|hematoma|cardenal|golpe|ojo|rodilla|tobillo|vena|varices?|herida|pierna|brazo|mano|pie|piel|zona|mancha|cicatriz|bulto|lunar|picadura|cielo|mar|coche)\b[^.;]{0,25}\b(?:azul|morad[oa]|amoratad[oa])\b/],
+  [CALL_112, /\b(?:me (?:estoy )?ahog(?:o|ando)(?! (?:en|con|de) (?:un vaso|deudas|trabajo|el trabajo|papeles|problemas|facturas|llanto|lagrimas|pena|mi|mis|tanto|tanta|tantas|tantos|calor|el calor|este calor|la calor|risa|la risa))|se (?:esta )?ahog(?:a|ando)(?! (?:en|con|de) (?:un vaso|deudas|trabajo|el trabajo|papeles|problemas|facturas|su|sus))|ahogandome|me (?:estoy )?asfixi(?:o|ando)|se (?:esta )?asfixi(?:a|ando)(?! (?:en|con|de) )|asfixiando(?:me|se)|(?:no|apenas) (?:puedo|puede|podia|consigo|consigue|logro|logra) (?:casi |ni )?(?:respirar|(?:coger|tomar|meter|pillar) (?:el )?aire)|(?:no|apenas) respir[oa]\b|respir[oa] (?:muy |bastante )?(?:mal|con (?:mucha )?dificultad)|(?:me|le) cuesta (?:mucho |bastante |un poco )?(?:respirar|coger (?:el )?aire)|(?:me|le) (?:falta|faltaba|esta faltando) (?:mucho |un poco |bastante )?(?:de )?(?:el )?(?:aire|aliento)|no (?:me|le) (?:entra|llega) (?:el )?aire|(?:me|se) (?:quedo|queda|he quedado|ha quedado) sin (?:aire|respiracion|aliento)|falta de (?:aire|aliento)|dificultad (?:para|al) respirar|labios (?:azul\w*|morad\w*)|(?:esta|se (?:esta )?pon\w+|se ha puesto|lo veo|la veo) (?:muy |todo |toda )?(?:azul|morad[oa]|amoratad[oa])|(?:se|me) (?:esta|estoy) atragantando|se ha atragantado)\b/,
+    /\b(?:con|por|de) (?:este|el|tanto|la|esta) (?:calor|bochorno)\b[^.;]{0,20}\bme ahogo\b|\b(?:respir\w+|aire) (?:bien |mal |peor |fatal )?por la nariz\b|\bnariz (?:tapada|taponada)\b|\b(?:dedos?|unas?|moraton|moratones|hematoma|cardenal|golpe|ojo|rodilla|tobillo|vena|varices?|herida|pierna|brazo|mano|pie|piel|zona|mancha|cicatriz|bulto|lunar|picadura|cielo|mar|coche)\b[^.;]{0,25}\b(?:azul|morad[oa]|amoratad[oa])\b/],
   [CALL_112, new RegExp(`\\b(?:(?:boca|cara) (?:torcida|caida|dormida|paralizada)|se (?:me|le) (?:ha |esta )?(?:cae|cayendo|caido|tuerce|torcido|paraliz\\w+|dormido) (?:la |${HALF} (?:de la )?)?(?:cara|boca)|se (?:me|le) (?:ha |han |esta )?(?:dormido|duerme|durmiendo|acorchado|paralizado) (?:medio lado|un lado|todo (?:un|el) lado|el lado \\w+|la mitad (?:de la cara|del cuerpo)|media cara|medio cuerpo)|se (?:me|le) traba la lengua|arrastr\\w+ las palabras|no se (?:me|le) entiende (?:al hablar|cuando habla|lo que dice|nada)|no (?:puedo|puede|consigo|consigue) (?:hablar|mover|andar de repente|(?:levantar|subir|alzar|sostener) (?:el|la|un|una|mi|su|los|las) ${LIMB}s?)|no (?:me|le) salen las palabras|habl(?:o|a|ar|ando|aba) (?:muy |un poco |como )?(?:rar[oa]|como borrach[oa])|(?:debilidad|sin fuerza) (?:en|de) (?:un|una|el|la|la mitad|medio)|medio cuerpo|no (?:siento|siente) (?:un|una|el|la|medio|media) (?:brazo|pierna|cuerpo|cara|lado|mano))\\b`),
     new RegExp(`\\bno (?:puedo|puede|consigo|consigue) (?:hablar (?!(?:${TONGUES})\\b)\\w+|mover (?:bien |casi )?(?:el |la |los |las |un |una )?(?:dedos?|cuello|hombros?|rodillas?|munecas?|tobillos?|espalda))\\b|\\bafonic\\w*|\\bhabl\\w+ (?:muy |un poco )?rar[oa]\\b[^.;]{0,40}\\b(?:ferula|ortodoncia|brackets|aparato|dentadura|dentista|anestesia|empaste)\\b|\\b(?:ferula|ortodoncia|brackets|aparato|dentadura|dentista|anestesia|empaste)\\b[^.;]{0,40}\\bhabl\\w+ (?:muy |un poco )?rar[oa]\\b`)],
   [CALL_112, /\b(?:de repente|de golpe|de pronto|repentinamente)\b[^.;]{0,25}\b(?:no veo|no ve|veo (?:doble|borroso|negro)|deje de ver|perdid\w* (?:de )?(?:la )?(?:vista|vision))\b|\b(?:no veo (?:nada )?(?:de|por|con) (?:un|el) ojo|he perdido (?:la )?(?:vista|vision)|(?:perdida|perdido) (?:brusca|repentina|subita) de (?:la )?(?:vista|vision))\b/],
@@ -105,6 +113,32 @@ const RULES = [
   // Fever with a neck that will not bend, or with dark spots on the skin.
   [CALL_112, /\b(?:cuello|nuca) (?:muy |tan |super )?(?:rigid[oa]|ties[oa]|agarrotad[oa]|dur[oa])\b|\bno (?:puedo|puede) (?:doblar|flexionar|mover|bajar|girar|agachar) (?:bien )?(?:el |la )?(?:cuello|nuca|cabeza)\b|\bno (?:puedo|puede) tocar(?:me|se)? el pecho con la barbilla\b|\bduele (?:mucho )?(?:el cuello|la nuca) al (?:mover|doblar|flexionar|girar|agachar)\w*|\brigidez (?:de|en el|del) cuello\b|\bmanch\w+ (?:roj\w+|morad\w+|violet\w+|oscur\w+|purpur\w+|granates?)\b|\bpetequias\b/, null, [HAS_FEVER]],
   [CALL_112, /\bdolor\b[^.;]{0,20}\binsoportable\b|\bno (?:aguanto|soporto)\b[^.;]{0,12}\bdolor\b/],
+  // ---- eval15: more families ----
+  // Ending it all, said as an idea or a thought.
+  [CALL_024, /\bacabar con (?:todo(?! (?:el|la|los|las|lo|esto de|este|esta|mi trabajo|el trabajo)\b)|mi vida|su vida|esto de una vez)\b|\bideas? (?:de muerte|suicidas?|autoliticas?|de (?:hacer(?:me|se) dano|desaparecer|quitar(?:me|se) de en medio|no (?:seguir|vivir)|morir(?:me|se)?))\b|\bpensamientos? de (?:muerte|morir(?:me|se)?|hacer(?:me|se) dano|suicid\w+)\b|\b(?:estarian|estaran|estaria[ns]?) mejor sin (?:mi|ella?)\b/],
+  // Legs or arms that are not felt or do not answer: the spine or the brain until proven otherwise.
+  [CALL_112, /\bno (?:siento|siente|noto|nota|puedo mover|puede mover|muevo|mueve|(?:me|le) responden) (?:bien )?(?:las|los|mis|sus|ambas|ambos|ninguna de las|ninguno de los) (?:dos )?(?:piernas|brazos|pies|manos)\b|\bno (?:siento|siente|noto|nota) (?:nada )?de (?:la )?cintura para abajo\b|\bno (?:siento|siente|noto|nota|puedo mover|puede mover) (?:el|la|un|una|medio|media) (?:brazo|pierna|lado|cuerpo|cara)\b/,
+    /\b(?:de (?:tanto|cansancio|frio|agujetas)|del (?:frio|cansancio|gimnasio|esfuerzo)|despues de (?:correr|andar|caminar|entrenar|la carrera|el gimnasio|la bici)|tras (?:correr|andar|entrenar)|agujetas|de tanto (?:andar|correr|bailar|estar))\b/],
+  // Asthma (or its inhaler) that is not working.
+  [CALL_112, both('(?:asma|asmatic[oa]|broncoespasmo|inhalador|ventolin|salbutamol|aerosol|pitos en el pecho)', '(?:no (?:mejora|mejoro|cede|remite|responde)|no (?:se )?(?:me |le )?(?:pasa|quita|va)|no (?:me |le )?(?:hace|esta haciendo|ha hecho) (?:nada|efecto)|no (?:me |le )?(?:alivia|sirve|funciona|basta)|(?:va|voy|esta|estoy) (?:a )?(?:cada vez )?peor|cada vez peor)', 60)],
+  // A weight on the chest, said with a picture.
+  [CALL_112, /\b(?:elefante|losa|piedra|ladrillo|tonelada|plancha|garra|puno|cinturon|alguien sentado|(?:me|le) (?:aplasta\w*|estruja\w*))\b[^.;]{0,30}\b(?:pecho|torax|esternon)\b|\b(?:pecho|torax)\b[^.;]{0,25}\b(?:(?:me|le) (?:aplasta\w*|estruja\w*)|como (?:una losa|un elefante|una piedra))\b/, BREAST],
+  // A racing heart with something else: cold sweat, dizziness, air, pain, fainting.
+  [CALL_112, both('(?:(?:corazon|pulso)\\b[^.;]{0,20}\\b(?:a mil|a cien|a tope|desbocad[oa]|disparad[oa]|aceleradisim[oa]|muy acelerad[oa]|muy rapido|rapidisimo|(?:se me|se le) (?:sale|va a salir))|(?:se me|se le) (?:sale|va a salir) el corazon|taquicardias?|palpitaciones (?:muy )?fuertes)', '(?:sud\\w+ (?:muy )?fri\\w+|sudando|mare\\w+|falta (?:de |el )?aire|ahog\\w+|desmay\\w+|dolor\\w*|nause\\w+|palid\\w+|vision borrosa|me voy a caer)', 60)],
+  // A belly hard as a board, or hard with strong pain, fever or vomiting.
+  [CALL_112, new RegExp(`\\b(?:barriga|tripa|vientre|abdomen|estomago|panza)\\b[^.;]{0,20}\\b(?:como una (?:tabla|piedra|roca)|en tabla|como un tambor)\\b|${both('(?:barriga|tripa|vientre|abdomen|estomago|panza) (?:esta |muy |tan |super |toda )*(?:dur[oa]|rigid[oa]|ties[oa])', '(?:dolor\\w* (?:muy fuerte|fortisimo|horrible|intenso|insoportable|tremendo)|(?:muy|mucho|muchisimo) dolor|fiebre|vomit\\w+|no (?:puedo|puede) (?:ni )?(?:tocar\\w*|mover\\w*))', 60).source}`)],
+  // On a blood thinner, and a blow to the head (or a bad fall): it can bleed inside without showing.
+  [CALL_112, both('(?:sintrom|anticoagula\\w+|warfarina|aldocumar|acenocumarol|xarelto|eliquis|pradaxa|lixiana|heparina|para (?:hacer |tener )?la sangre (?:mas )?(?:liquida|fluida))', '(?:(?:golpe\\w*|porrazo|trompazo|chichon|brecha)\\b[^.;]{0,25}\\bcabeza|(?:dado|golpeado|pegado) (?:\\w+ ){0,3}(?:en|con|contra) la cabeza|cabeza\\b[^.;]{0,15}\\bgolpe\\w*|traumatismo|(?:sangr\\w+|hemorragia)\\b[^.;]{0,25}\\b(?:no para|mucho|sin parar)|(?:orina|pis|heces|caca)\\b[^.;]{0,15}\\b(?:con sangre|negr\\w+|roj\\w+))', 120)],
+  // A big bone just broken, or a fall and then not getting up.
+  [CALL_112, /\b(?:se ha|me he|se acaba de|me acabo de|se habra|puede haberse|ha debido de|se ha podido) (?:roto|romper|fracturado|fracturar|partido|partir) (?:la |el |una |un )?(?:cadera|femur|pelvis|columna|craneo|cuello|espalda|pierna|tibia)\b|\bfractura abierta\b|\b(?:se (?:le |me )?ve|asoma|sobresale|se (?:le |me )?sale) (?:el )?hueso\b/],
+  [CALL_112, both('(?:(?:se ha|me he|ha|he) (?:caido|resbalado|tropezado)|se cayo|me cai|caida)', '(?:no (?:puede|puedo|consigue|consigo|es capaz de|soy capaz de) (?:levantar(?:se|me)?|incorporar(?:se|me)?|poner(?:se|me)? (?:de|en) pie|apoyar (?:el|la) (?:pie|pierna)|mover (?:la|una) (?:pierna|cadera)|andar|caminar)|(?:la |una )?pierna (?:mas )?(?:corta|girada|hacia fuera|torcida))', 80)],
+  // No urine for a long time, or not able to pass it.
+  [CALL_112, /\b(?:(?:dos|tres|cuatro|varios|2|3|4|un|1) dias?(?: entero)?|(?:1[2-9]|[2-9]\d|doce|quince|veinte|veinticuatro|muchas) horas|desde (?:ayer|anoche|anteayer)|todo el dia) sin (?:orinar|hacer pis|hacer pipi|mear|echar (?:ni )?(?:una )?gota)\b|\bno (?:orin[ao]|hace pis|hago pis|me[ao]|ha orinado|he orinado|ha hecho pis|he hecho pis|ha meado|he meado)(?: nada)? (?:desde (?:ayer|anoche|anteayer|hace (?:un|dos|tres|\d+) dias?|hace (?:1[2-9]|[2-9]\d|muchas) horas|esta manana)|en (?:todo el dia|dos dias|tres dias|\d+ dias|(?:1[2-9]|[2-9]\d) horas))\b|\bno (?:puedo|puede|consigo|consigue|soy capaz de|es capaz de) (?:orinar|hacer pis|mear)\b/],
+  // Something stuck in the throat.
+  [CALL_112, both('(?:atragant\\w+|(?:espina|hueso|trozo|comida|carne|pastilla|caramelo|moneda|pieza|juguete)\\b[^.;]{0,20}\\b(?:clavad\\w+|atascad\\w+|atravesad\\w+|en la garganta))', '(?:no (?:puedo|puede|consigo|consigue) (?:tragar|respirar|hablar|toser|echarlo|sacarlo)|no (?:le |me )?(?:sale|baja|pasa|sube)|sigue (?:ahi|atascad\\w+|igual)|se (?:ha )?qued\\w+ (?:ahi|atascad\\w+|clavad\\w+)|se (?:esta )?pon\\w+ (?:azul|morad[oa]|roj[oa])|babe\\w+|no para de toser)', 70)],
+  // Dizziness with something of the brain: double vision, not walking, speech.
+  [CALL_112, both('(?:mareo\\w*|maread[oa]|vertigo\\w*|inestab\\w+)', '(?:(?:veo|ve|viendo) doble|vision doble|no (?:puedo|puede) (?:andar|caminar|mantener(?:me|se) (?:en|de) pie|tener(?:me|se) en pie|hablar)|(?:me|se) voy hacia un lado|habl\\w+ (?:rar\\w+|mal)|se (?:me|le) (?:tuerce|traba)|dolor de cabeza (?:muy fuerte|fortisimo|horrible|tremendo)|no veo bien)', 60)],
+  [CALL_112, /\b(?:veo|ve|viendo) doble\b[^.;]{0,25}\b(?:de repente|de golpe|de pronto|desde (?:hace un rato|esta manana|esta tarde|hoy|ayer))\b|\b(?:de repente|de golpe|de pronto|desde (?:hace un rato|esta manana|hoy))\b[^.;]{0,25}\b(?:veo|ve) doble\b/],
 ];
 
 // Said to deny it: «no tengo dolor en el pecho», «sin falta de aire». Never «no puedo dormir del dolor en el pecho».
@@ -144,5 +178,53 @@ export function alertFor(text, { history = false } = {}) {
     }
   }
   return null;
+}
+
+// ---------- Measurements ----------
+// A number can be an emergency too. The limits are the ones clinical guides use to say «do not wait»:
+//   tension     ≥ 180 systolic or ≥ 120 diastolic: hypertensive crisis (AHA/ACC 2017, ESC/ESH 2018); systolic < 80: shock range
+//   oxygen      ≤ 91 %: below the 92 % at which NHS/BTS home-oximetry advice says to seek urgent care; ≤ 88 %: call now
+//   temperature ≥ 40 °C (hyperpyrexia from 41) or ≤ 35 °C (hypothermia, WHO); under 3 months of age, 38 °C is already urgent (NICE NG143)
+//   glucose     < 54 mg/dL: clinically significant hypoglycaemia (ADA level 2); > 300: needs care the same day, ketoacidosis risk
+//   pulse       at rest > 130 or < 40 in adults. Children's hearts beat faster: the upper limit follows age (PALS ranges).
+// A home device also fails (cold finger, loose cuff, movement), so the first thing said is to measure again; and what
+// to do if it repeats or the person feels unwell. Ordinary out-of-range values (150/95, 37.8 °C, 94 %) say nothing here:
+// they keep their amber label. Children under 12 get no tension warning: their limits depend on age and height.
+const monthsOld = (birth, today) => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(birth || ''), t = /^(\d{4})-(\d\d)-(\d\d)$/.exec(today || ''); if (!m || !t) return null; const n = (t[1] - m[1]) * 12 + (t[2] - m[2]) - (Number(t[3]) < Number(m[3]) ? 1 : 0); return n >= 0 ? n : null; };
+const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+/**
+ * The warning a measurement calls for, or null. `birth` (YYYY-MM-DD) is used when the notebook knows it.
+ * Returns { tel, icon, title, text, now } — `now` true when the value alone says «call», whatever the person feels.
+ */
+export function alertForMeasure(m = {}, { birth = '', today = localToday() } = {}) {
+  const months = monthsOld(birth, today);
+  const years = months == null ? null : months / 12;
+  const adult = years == null || years >= 12;
+  const found = [];   // [what it is, call now?, how to measure again]
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const sys = n(m.sys), dia = n(m.dia), spo2 = n(m.spo2), temp = n(m.temp), glucose = n(m.glucose), pulse = n(m.pulse);
+  if (adult && sys != null && dia != null && (sys >= 180 || dia >= 120)) found.push([`Tensión ${sys}/${dia}: muy alta`, false, 'siéntate 5 minutos y mídela otra vez']);
+  if (adult && sys != null && sys < 80) found.push([`Tensión ${sys}${dia != null ? '/' + dia : ''}: muy baja`, false, 'túmbate y mídela otra vez']);
+  if (spo2 != null && spo2 <= 91) found.push([`Oxígeno ${spo2} %: bajo`, spo2 <= 88, 'calienta la mano, quédate quieto un minuto y mídelo otra vez']);
+  if (temp != null && temp >= 40) found.push([`Temperatura ${String(temp).replace('.', ',')} °C: muy alta`, temp >= 41, 'tómala otra vez']);
+  else if (temp != null && temp >= 38 && months != null && months < 3) found.push([`Fiebre de ${String(temp).replace('.', ',')} °C en un bebé de menos de 3 meses`, true, '']);
+  if (temp != null && temp <= 35) found.push([`Temperatura ${String(temp).replace('.', ',')} °C: muy baja`, temp < 34, 'tómala otra vez en la axila, bien cerrada']);
+  if (glucose != null && glucose < 54) found.push([`Glucosa ${glucose}: muy baja`, glucose < 40, 'toma azúcar ya (zumo, 3 sobres de azúcar) y mídela otra vez a los 15 minutos']);
+  if (glucose != null && glucose > 300) found.push([`Glucosa ${glucose}: muy alta`, glucose >= 500, 'lávate las manos y mídela otra vez']);
+  const high = years == null || years >= 12 ? 130 : years < 1 ? 180 : years < 6 ? 160 : 140;
+  const low = years == null || years >= 12 ? 40 : years < 1 ? 80 : years < 6 ? 60 : 50;
+  if (pulse != null && pulse > high) found.push([`Pulso ${pulse}: muy rápido en reposo`, pulse > high + 40, 'siéntate, respira despacio 5 minutos y mídelo otra vez']);
+  if (pulse != null && pulse < low) found.push([`Pulso ${pulse}: muy lento`, pulse < low - 10, 'mídelo otra vez contando un minuto entero']);
+  if (!found.length) return null;
+  const now = found.some((f) => f[1]);
+  const again = [...new Set(found.map((f) => f[2]).filter(Boolean))];
+  const what = found.map((f) => f[0]).join('. ') + '.';
+  return {
+    tel: '112', icon: 'emergency', now,
+    title: now ? 'Este valor puede ser una urgencia: llama al 112' : 'Este valor no es normal: repite la medida',
+    text: now
+      ? `${what} Si la medida es correcta, no esperes: llama al 112 o ve a urgencias.${again.length ? ` Mientras tanto, ${again.join('; ')}.` : ''}`
+      : `${what} Repite la medida: ${again.join('; ')}. Si sale parecido, o si te encuentras mal (ahogo, dolor en el pecho, confusión, mareo fuerte, dolor de cabeza muy fuerte), llama al 112. No esperes a que Claude lo lea.`,
+  };
 }
 export { CALL_112, CALL_024 };

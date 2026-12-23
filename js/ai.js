@@ -1,7 +1,7 @@
 // What is asked of Claude: read a document, and give an orientative valoración.
 // Each call is memoryless, so the prompt carries the instructions, the person's data and the format.
 
-import { S, profile, ficha, fichaWhole, entriesOf, addendaOf, analysesOf, testsOf, pniOf, norm, unheard, unheardClips, fichaVersions } from './store.js';
+import { S, profile, ficha, fichaWhole, requestsOf, entriesOf, addendaOf, analysesOf, testsOf, pniOf, norm, unheard, unheardClips, fichaVersions } from './store.js';
 import { DOC_TYPES, FICHA_FIELDS, INTENSITY, METRICS, AXIS, EVIDENCE, fieldText, measureText, metricValue, sinceText } from './model.js';
 import { fmtWhen } from './when.js';
 import { pniAreas } from './pni.js';
@@ -164,7 +164,7 @@ function entryBody(e, head, extra) {
     return `${head} RESPUESTAS A PREGUNTAS DE UNA VALORACIÓN ANTERIOR:\n${(e.qa || []).slice(0, MAX_QA).map((x) => `  · ${cut(x.q, 400)} → ${cut(x.a, 1500)}${spokenQa(e, x)}${told(x)}`).join('\n')}${(e.qa || []).length > MAX_QA ? `\n  (y ${e.qa.length - MAX_QA} respuestas más que no caben aquí)` : ''}${extra}`;
   }
   if (e.kind === 'interview') {
-    return `${head} CONVERSACIÓN CON EL ASISTENTE (preguntas del cuaderno, respuestas de la persona):\n${(e.qa || []).slice(0, MAX_QA).map((x) => `  · ${cut(x.q, 400)} → ${cut(x.a, 1500)}${spokenQa(e, x)}${told(x)}`).join('\n')}${extra}`;
+    return `${head} CONVERSACIÓN CON EL ASISTENTE (preguntas del cuaderno, respuestas de la persona):\n${(e.qa || []).slice(0, MAX_QA).map((x) => `  · ${cut(x.q, 400)} → ${cut(x.a, 1500)}${spokenQa(e, x)}${told(x)}`).join('\n')}${(e.qa || []).length > MAX_QA ? `\n  (y ${e.qa.length - MAX_QA} respuestas más que no caben aquí)` : ''}${extra}`;
   }
   if (e.kind === 'pni') {
     const areas = pniAreas(e.pni.answers).map((a) => `  ${a.title}: ${a.said.map((x) => `${x.q} → ${cut(x.a, 1500)}${e.pni.whens?.[x.id] ? ` (${fmtWhen(e.pni.whens[x.id].date, e.pni.whens[x.id].prec)})` : ''}`).join('; ')}`);
@@ -197,6 +197,13 @@ const told = (x) => (x.date ? ` (${fmtWhen(x.date, x.prec)})` : '');
 // Words and audios together: the words are there, and it is said that part of what was told has not been heard.
 const unheardTail = (e) => { const n = e.voice?.pending.length || 0; return n && !unheard(e) ? ` [Además, ${n === 1 ? 'hay 1 audio de esta entrada que' : `hay ${n} audios de esta entrada que`} aún no se ha transcrito: lo que dice no se conoce.]` : ''; };
 /** Told to Claude once, with the number: what nobody has put into words is not in anything above. */
+// What the family asked before, in their words (a question often tells a symptom that is written nowhere else).
+function askedBlock(pid, now) {
+  const all = requestsOf(pid).filter((r) => r.question.trim() && !String(now || '').includes(r.question.trim()));
+  if (!all.length) return '';
+  const shown = all.slice(0, 8);
+  return `## Preguntas que hizo antes la familia (ya contestadas o pendientes; son contexto)\n${fence(shown.map((r) => `- ${fmtDate(r.createdAt)}: ${cut(r.question, 1500)}`).join('\n') + (all.length > shown.length ? `\n(y ${all.length - shown.length} más antiguas que no caben aquí)` : ''))}`;
+}
 function unheardBlock(pid) {
   const n = unheardClips(pid).length;
   return n ? `## Audios sin transcribir
@@ -214,6 +221,7 @@ function dictated(prompt) {
 }
 const spoken = (e) => (e.audio?.some((c) => c.slot === 'text' && c.auto) ? ' (dictado con un audio)' : '');
 const spokenQa = (e, x) => (x.id && e.audio?.some((c) => c.slot === 'qa:' + x.id && c.auto) ? ' [dictado]' : '');
+export const QUESTIONS_MAX = 6000;   // characters of questions one valoración answers; the rest wait for the next
 const MAX_QA = 20;          // answers per entry (the form never makes more)
 const MAX_ADDENDA = 10;     // aclaraciones per entry, the most recent
 const MAX_BLOCK = 12000;    // characters of one entry: no single entry can push the rest of the history out
@@ -272,11 +280,12 @@ function buildAnalysisPrompt(pid, { trigger, entryId, question, audio = [], also
   const p = profile(pid);
   const entries = entriesOf(pid);
   const history = historyBlock(entries, budget).text;
-  const tests = testsOf(pid).slice(0, 40).map((t) => {
+  const allTests = testsOf(pid);
+  const tests = allTests.slice(0, 40).map((t) => {
     const on = (v, word) => (v ? ` ${word} ${fmtDate(v)}` : '');
     const state = t.status === 'hecha' ? `hecha${on(t.statusAt, 'el')}` : t.status === 'descartada' ? `descartada${on(t.statusAt, 'el')}` : `pendiente${on(t.createdAt, 'desde')}`;
     return `- ${t.name} (${state})`;
-  }).join('\n');
+  }).join('\n') + (allTests.length > 40 ? `\n(y ${allTests.length - 40} más antiguas que no caben aquí)` : '');
   const prev = analysesOf(pid)[0];
   const focus = entryId ? entries.find((e) => e.id === entryId) : null;
   // Everything new since the last valoración that this one covers, besides its own reason.
@@ -299,9 +308,10 @@ function buildAnalysisPrompt(pid, { trigger, entryId, question, audio = [], also
     `## Ficha de antecedentes\n${fence(fichaBlock(pid))}`,
     `## Historial, de lo más reciente a lo más antiguo\n${fence(history || 'Sin entradas todavía.')}`,
     unheardBlock(pid),
+    askedBlock(pid, question),
     tests ? `## Pruebas ya sugeridas en valoraciones anteriores\n${fence(tests)}` : '',
     prev ? `## Valoración anterior (${fmtDate(prev.createdAt)})\n${fence(str(prev.result?.resumen, 900))}` : '',
-    `## Motivo de esta valoración\n${why}${extra.length ? ' Esta valoración cubre varias cosas nuevas a la vez: tenlas todas en cuenta por igual.' : ''}${extraWhy ? ` ${extraWhy}` : ''}${focus ? `\nEntrada nueva:\n${fence(entryBlock(focus))}` : ''}${extra.length ? `\nOtras entradas nuevas desde la última valoración:\n${fence(extra.map(entryBlock).join('\n'))}` : ''}${question ? `\nPregunta de la persona${spokenAsk ? ' (dictada con un audio)' : ''} (contéstala en "respuesta"):\n${fence(str(question, 1500))}` : ''}`,
+    `## Motivo de esta valoración\n${why}${extra.length ? ' Esta valoración cubre varias cosas nuevas a la vez: tenlas todas en cuenta por igual.' : ''}${extraWhy ? ` ${extraWhy}` : ''}${focus ? `\nEntrada nueva:\n${fence(entryBlock(focus))}` : ''}${extra.length ? `\nOtras entradas nuevas desde la última valoración:\n${fence(extra.map(entryBlock).join('\n'))}` : ''}${question ? `\nPregunta de la persona${spokenAsk ? ' (dictada con un audio)' : ''} (contéstala en "respuesta"):\n${fence(cut(question, QUESTIONS_MAX + 3000))}` : ''}`,
     'Devuelve SOLO un objeto JSON con esta forma:',
     '{"urgencia": "pronto", "urgencia_motivo": "Una frase: qué hacer y en qué plazo.", "resumen": "De 3 a 5 frases que expliquen qué está pasando probablemente y por qué.", "respuesta": "Respuesta directa a la pregunta de la persona, o cadena vacía si no hay pregunta.", "posibilidades": [{"nombre": "Nombre llano (término médico)", "probabilidad": "alta", "explicacion": "Qué es, en una o dos frases.", "a_favor": ["Dato del historial que lo apoya."], "en_contra": ["Dato que lo hace menos probable o que falta por saber."]}], "pruebas": [{"nombre": "Análisis de orina con sedimento", "para_que": "Qué permite confirmar o descartar.", "prioridad": "alta", "quien": "Médico de familia"}], "preguntas": ["Pregunta cuya respuesta cambiaría la valoración."], "senales_alarma": ["Síntoma ante el que ir a urgencias sin esperar."], "mientras_tanto": ["Medida prudente que puede tomar ya."]' + (pni ? PNI_SHAPE : '') + '}',
     [

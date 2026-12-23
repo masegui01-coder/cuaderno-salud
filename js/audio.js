@@ -403,6 +403,8 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   const owner = S.mode === 'owner';
   // An audio that is already in the notebook is worked on as a copy: what the store holds is never touched.
   let given = late && first ? { ...first } : first, clip = given, rec = null, ctl = null, closed = false, stage = '';
+  let byHand = false;        // the review is the person writing what the audio says, not checking the machine
+  let revKey = '';           // where the text under review is kept meanwhile
   let batch = [];            // several audios picked at once: put into words one after another, checked together
   const sounds = new Map();  // audio → its decoded sound, kept only until it has been transcribed
   let partial = null;        // id of the piece of a recording put aside while it is being made
@@ -423,7 +425,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     guardText: late || given ? '¿Descartar el texto?' : '¿Descartar este audio?',
     // Thrown away before it was handed to the form: the audio goes too, and whatever of it had been put aside.
     // One that was already there stays.
-    onDiscard: () => { dropPartial(); if (!late) for (const c of todo()) if (c !== given) removeClip(pid, key, c.id); },
+    onDiscard: () => { dropPartial(); if (revKey) drafts.clear(pid, revKey); if (!late) for (const c of todo()) if (c !== given) removeClip(pid, key, c.id); },
     build: () => ({ body: [h('p', { class: 'muted t-small', id: 'voz-for' }, late ? 'El texto se guarda junto al audio, con la fecha de hoy.' : `Para: ${label}`), stageEl, status, picker, errorBox('voz-error')] }),
   });
   api.el.addEventListener('close', () => { closed = true; rec?.discard(); rec = null; ctl?.abort(); hush(); sleep(); });
@@ -706,9 +708,15 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   // ----- 5. Checking the text -----
   function review(text, message = '') {
     const hand = !text;
+    byHand = hand;
     stage = 'review';
     const target = box?.();
-    const area = h('textarea', { id: 'voz-review', rows: '6', maxlength: '8000', 'aria-describedby': hand ? 'voz-hint' : 'voz-check voz-hint', value: text, placeholder: hand ? 'Escucha el audio y escribe aquí lo que dice.' : '',
+    // The text under review, corrections included, is kept until it is used or discarded: a reload (or a save that
+    // fails) does not lose what the person fixed by hand.
+    revKey = 'rev-' + key + '-' + (late ? '' : todo().map((c) => c.id).join('+'));
+    const kept = drafts.get(pid, revKey);
+    if (kept && kept.trim()) text = kept; else if (text) drafts.set(pid, revKey, text);
+    const area = h('textarea', { id: 'voz-review', rows: '6', maxlength: '8000', oninput: (e) => drafts.set(pid, revKey, e.target.value), 'aria-describedby': hand ? 'voz-hint' : 'voz-check voz-hint', value: text, placeholder: hand ? 'Escucha el audio y escribe aquí lo que dice.' : '',
       // What is told about the past is read as the past here too: no emergency number for an old illness.
       'data-history': target?.dataset.history != null ? '' : null });
     const tips = h('div', { class: 'voice-tips stack tight', id: 'voz-tips' });
@@ -753,15 +761,27 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     const bad = (m) => { $('voz-review-err').textContent = m; $('voz-review-err').hidden = !m; area.setAttribute('aria-invalid', m ? 'true' : 'false'); if (m) area.focus(); return !!m; };
     if (bad(text ? '' : 'Escribe lo que dice el audio, o descártalo.')) return;
     if (late) {
+      // Where the text goes may have a limit (a field of the ficha): said here, never cut afterwards.
+      const lateOver = late.room ? text.length - late.room() : 0;
+      // Nobody is made to shorten what they told: pressing again keeps it whole with its audio, where Claude and the report read it.
+      if (lateOver > 0 && !late.whole) {
+        late.whole = true;
+        btn.querySelector('.lbl').textContent = 'Guardarlo entero';
+        bad(`No cabe entero en «${label}»: sobran ${lateOver} caracteres. Puedes acortarlo aquí, o pulsar «Guardarlo entero»: se queda junto al audio, y Claude y el informe lo leen igual.`);
+        return;
+      }
+      bad('');
       setBusy(btn, true, 'Guardando…');
-      try { await late.save({ text, auto: clip.draft || '' }); closed = true; sleep(); api.close(); } catch (e) { setBusy(btn, false); showError('voz-error', e?.copy || 'No se ha podido guardar. Vuelve a intentarlo.'); }
+      try { await late.save({ text, auto: clip.draft || '' }); closed = true; drafts.clear(pid, revKey); sleep(); api.close(); } catch (e) { setBusy(btn, false); showError('voz-error', e?.copy || 'No se ha podido guardar. Vuelve a intentarlo.'); }
       return;
     }
     const over = text.length - room();
     if (bad(over > 0 ? `No cabe entero en «${label}»: sobran ${over} caracteres. Acórtalo aquí.` : '')) return;
     // Checked: from now on this is the audio's text (what the machine wrote, as it wrote it, stays with the audio).
     for (const c of todo()) {
-      if (!c.draft && c !== clip) continue;   // one that could not be put into words stays as it is
+      // One the machine could not put into words stays «sin transcribir», with its button: only when the person chose
+      // to write by hand what the audio says is it «escrito a mano».
+      if (!c.draft && !byHand) continue;
       c.auto = c.draft || ''; c.draft = ''; c.typed = !c.auto;
       if (clipsOf(pid, key).includes(c)) put(group(pid, key), c);
     }
@@ -770,6 +790,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   function done(text = '') {
     const target = box?.();
     closed = true;
+    if (revKey) drafts.clear(pid, revKey);
     api.close();
     // Put into words days after it was recorded: the text counts «ayer» from the day it was said.
     const said = clip?.at ? new Date(clip.at) : null;

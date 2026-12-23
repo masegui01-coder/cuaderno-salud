@@ -8,7 +8,7 @@ import { FICHA_FIELDS, DOC_TYPES, fieldText, measureText, outOfRange, entryTitle
 import { fmtWhen } from './when.js';
 import { pniTop, pniAreas } from './pni.js';
 
-export const REPORT_MAX = { recent: 60, past: 60, undated: 40, docs: 12, measures: 15 };   // lines of each list; the rest is counted
+export const REPORT_MAX = { recent: 60, past: 60, undated: 40, docs: 12, measures: 15, asked: 12 };   // lines of each list; the rest is counted
 
 /**
  * nb: { name, today, ficha, entries, addendaOf(entryId), unheard: [{ coll, doc, clip }], tests, analysis }
@@ -103,7 +103,18 @@ export function buildReport(nb) {
     lines.push(...rest(docs.slice(REPORT_MAX.docs).map((e) => ({ e })), 'documento'), '');
   }
   const unread = files.filter((e) => e.reading?.status !== 'done');
-  if (unread.length) { for (const e of unread) skip(e, 'sin leer'); lines.push(`DOCUMENTOS SIN LEER: ${unread.length} (no incluido${unread.length === 1 ? '' : 's'} en este informe: ${unread.length === 1 ? 'está' : 'están'} en el cuaderno, pero aún no se ${unread.length === 1 ? 'ha' : 'han'} leído)`, ''); }
+  if (unread.length) {
+    // What the document says is not here (nobody has read it yet), and that is counted; what the PERSON wrote about
+    // it (its note, its aclaraciones) is theirs, and is printed.
+    lines.push(`DOCUMENTOS SIN LEER: ${unread.length} (contenido no incluido en este informe: ${unread.length === 1 ? 'está' : 'están'} en el cuaderno, pero aún no se ${unread.length === 1 ? 'ha' : 'han'} leído)`);
+    for (const e of unread.slice(0, REPORT_MAX.docs)) {
+      omitted.set('e:' + e.id, 'sin leer');
+      for (const c of e.audio || []) if (!mute.has(c.id)) printed.add('c:' + c.id);
+      lines.push(`- ${fmtDate(e.date)} · ${entryTitle(e)} (${DOC_TYPES[e.docType] || 'archivo'})${e.note ? `. Nota: ${e.note}${e.audio?.some((c) => c.slot === 'note' && c.auto) ? ' [dictada]' : ''}` : ''}${unheardTail(e)}`);
+      for (const x of notesOf(e)) { printed.add('a:' + x.id); lines.push(`    Aclaración del ${fmtDate(x.at)}${x.voice || x.audio?.some((c) => c.auto) ? ' (dictada)' : ''}: ${x.text}`); }
+    }
+    lines.push(...rest(unread.slice(REPORT_MAX.docs).map((e) => ({ e })), 'sin leer'), '');
+  }
 
   // ----- Measurements
   const measures = nb.entries.filter((e) => e.kind === 'measure');
@@ -123,6 +134,17 @@ export function buildReport(nb) {
     for (const u of nb.unheard.slice(0, 20)) lines.push(`- Audio del ${fmtDate(u.clip.at || u.doc.createdAt || u.doc.savedAt || u.doc.at)}, en ${where[u.coll] || 'el cuaderno'}`);
     if (nb.unheard.length > 20) lines.push(`  (y ${nb.unheard.length - 20} más)`);
     for (const u of nb.unheard) omitted.set('c:' + u.clip.id, 'sin transcribir');
+    lines.push('');
+  }
+
+  // ----- What the person asked Claude, in their words: a question often tells a symptom («orino sangre desde el lunes»)
+  const asked = (nb.asked || []).filter((q) => (q.text || '').trim());
+  if (asked.length) {
+    lines.push('PREGUNTAS HECHAS A CLAUDE (con sus palabras)');
+    for (const q of asked.slice(0, REPORT_MAX.asked)) { printed.add('r:' + q.id); lines.push(`- ${fmtDate(q.at)}: ${q.text.trim()}${q.open ? ' [aún sin contestar]' : ''}`); }
+    const more = asked.slice(REPORT_MAX.asked);
+    for (const q of more) omitted.set('r:' + q.id, 'pregunta');
+    if (more.length) lines.push(`  (y ${more.length} más antigua${more.length === 1 ? '' : 's'}, no incluida${more.length === 1 ? '' : 's'} en este informe: ${more.length === 1 ? 'está' : 'están'} en el cuaderno)`);
     lines.push('');
   }
 

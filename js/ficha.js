@@ -38,7 +38,29 @@ export function merge3(base, mine, theirs, hold = '') {
 }
 
 /** Two texts told for the same field, one after the other: neither is lost. */
-export const joinTexts = (first, second) => [first, second].map((t) => String(t ?? '').trim()).filter(Boolean).join('\n');
+/** Two texts as one, each on its line. A text that is already inside the other is not written twice. */
+export function joinTexts(first, second) {
+  const [a, b] = [first, second].map((t) => String(t ?? '').trim());
+  if (!a || !b) return a || b;
+  const has = (whole, part) => whole === part || whole.split('\n').map((l) => l.trim()).includes(part) || whole.includes('\n' + part + '\n') || whole.startsWith(part + '\n') || whole.endsWith('\n' + part);
+  if (has(a, b)) return a;
+  if (has(b, a)) return b;
+  return a + '\n' + b;
+}
+
+/**
+ * A text the form took from a version saved at the same moment, when someone else has settled that version since:
+ * the field goes back to showing the latest, unless the person has written in it meanwhile.
+ */
+export function unfold(draft, goneIds, versions, cur) {
+  const base = { ...draft.base }, data = { ...draft.data };
+  for (const [field, id] of Object.entries(draft.from || {})) {
+    if (!goneIds.includes(id)) continue;
+    const v = versions.find((x) => x.id === id);
+    if (v && sameField(data, v.data, field)) { put(data, field, cur); put(base, field, cur); }
+  }
+  return { ...draft, base, data };
+}
 
 /**
  * Versions whose changes are not in the current one: saved at the same moment from the same older copy.
@@ -78,15 +100,20 @@ export function strays(versions) {
  */
 export function foldStrays(form, list) {
   const base = { ...form.base }, data = { ...form.data };
+  // Each stray is folded ONCE: `folded` remembers which are already in the form (until a saved version says so with
+  // its `over`), and `from` remembers whose text a field now shows, so the person is told who wrote what.
+  const folded = [...(form.folded || [])], from$ = { ...(form.from || {}) };
   for (const { version, base: from } of list) {
+    if (folded.includes(version.id)) continue;
+    folded.push(version.id);
     for (const id of changedFields(from, version.data)) {
       if (sameField(data, version.data, id)) continue;
       const f = FICHA_FIELDS.find((x) => x.id === id);
-      if (sameField(data, base, id)) { put(data, id, version.data); put(base, id, from); }
+      if (sameField(data, base, id)) { put(data, id, version.data); put(base, id, from); from$[id] = version.id; }
       else if (f.type === 'text') data[id] = joinTexts(data[id], version.data[id]);
     }
   }
-  return { base, data };
+  return { base, data, folded, from: from$ };
 }
 
 /**
