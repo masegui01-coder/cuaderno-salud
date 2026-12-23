@@ -450,8 +450,9 @@ function quick(pid) {
 }
 function pniState(pid) {
   const last = pniOf(pid)[0];
-  if (!last) return 'Sin hacer. Unos 8 minutos';
-  return last.pni.complete ? `Hecho el ${fmtDate(last.date)}` : `A medias: ${pniCount(last.pni.answers)} de ${pniTotal(ficha(pid)?.data?.sex, ageFrom(ficha(pid)?.data?.birth))}`;
+  if (!last) return 'Sin hacer. Unos 10 minutos';
+  const n = pniCount(last.pni.answers), of = pniTotal(ficha(pid)?.data?.sex, ageFrom(ficha(pid)?.data?.birth));
+  return !last.pni.complete ? `A medias: ${n} de ${of}` : `Hecho el ${fmtDate(last.date)}${n < of ? `. ${of - n === 1 ? 'Falta 1 respuesta' : `Faltan ${of - n} respuestas`}` : ''}`;
 }
 
 // ---------- Resumen ----------

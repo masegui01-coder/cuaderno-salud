@@ -112,7 +112,7 @@ function pniResult(x) {
 function pniData(v) {
   const x = obj(v), answers = pniAnswers(x.answers), whens = {};
   for (const [k, m] of Object.entries(obj(x.whens))) { const w = moment(m); if (w && Object.hasOwn(answers, k)) whens[k] = w; }
-  return { complete: x.complete === true, total: Number.isFinite(x.total) ? x.total : 0, answers, whens };
+  return { complete: x.complete === true, anew: x.anew === true, total: Number.isFinite(x.total) ? x.total : 0, answers, whens };
 }
 
 const STATUS = { pendiente: 1, hecha: 1, descartada: 1 };

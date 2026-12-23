@@ -891,35 +891,43 @@ dialog.chat[open] { container: chat / size; overflow-y: auto; }
 @container chat (max-width: 20rem) { .chat .chat-foot #chat-count { display: none; } }
 
 /* ---------- PNI questionnaire ---------- */
+/* One question per screen. The dialog keeps its height, so the buttons stay where they were from one question to the next. */
+@media (min-width: 720px) and (min-height: 501px) { dialog.pni[open] { width: min(620px, calc(100vw - 32px)); height: min(88vh, 720px); } }
 .pni-top { display: grid; gap: 10px; }
 .pni-bar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
-.pni-bar i { height: 6px; border-radius: 3px; background: var(--outline-variant); transition: background .3s var(--ease); }
-.pni-bar i.done { background: color-mix(in oklch, var(--primary) 55%, var(--surface)); }
-.pni-bar i.on { background: var(--primary); }
-.pni .dlg-head h2:focus-visible { outline-offset: 4px; }
-.pni-list { display: grid; gap: 12px; }
-.pni-q { position: relative; border: 0; margin: 0; min-width: 0; display: grid; gap: 12px; padding: 16px; border-radius: var(--r-l); background: var(--surface); }
-.pni-q legend { float: left; width: 100%; padding: 0; font-weight: 700; box-sizing: border-box; }
-.pni-q legend + * { clear: both; }
-/* Always in the same corner, so answering moves nothing. */
-.pni-clear { position: absolute; top: 4px; right: 4px; }
-fieldset.pni-q legend { padding-right: 40px; }
-.freq, .picks { display: grid; gap: 6px; }
-.freq { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.picks { grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); }
-.freq label, .picks label {
-  position: relative; display: grid; place-items: center; min-height: 48px; padding: 6px 2px; text-align: center; cursor: pointer;
-  border: 1px solid var(--outline); border-radius: var(--r-s); font-size: .875rem; line-height: 1.2; font-weight: 500; overflow-wrap: normal;
-  transition: background .15s var(--ease), border-color .15s var(--ease);
+.pni-bar i { height: 8px; border-radius: 4px; background: linear-gradient(var(--primary), var(--primary)) no-repeat 0 0 / var(--p, 0%) 100% var(--outline-variant); }
+.pni-bar i.on { outline: 2px solid var(--primary); outline-offset: 1px; }
+.pni .dlg-body { padding-top: 14px; }
+.pni-one { display: grid; gap: 20px; }
+.pni-ask { font: 650 1.5rem/1.25 var(--font-display); text-wrap: balance; }
+.pni-ask:focus, .pni-new h3:focus, #pni-rest:focus { outline: none; }
+.pni-ask:focus-visible, .pni-new h3:focus-visible, #pni-rest:focus-visible { outline: 3px solid var(--primary); outline-offset: 6px; border-radius: 4px; }
+.pni-opts, .pni-rest { display: grid; gap: 10px; }
+.pni-opt {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; width: 100%; min-height: 56px; padding: 10px 16px;
+  text-align: left; font: inherit; font-size: 1.0625rem; font-weight: 500; color: var(--on-surface); cursor: pointer; overflow-wrap: anywhere;
+  border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--surface); transition: background .15s var(--ease), border-color .15s var(--ease);
 }
-.freq input, .picks input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.freq label:hover, .picks label:hover { border-color: var(--on-surface); }
-.freq label:has(input:checked), .picks label:has(input:checked) { background: var(--primary); color: var(--on-primary); border-color: transparent; font-weight: 700; }
-.freq label:has(input:focus-visible), .picks label:has(input:focus-visible) { outline: 3px solid var(--primary); outline-offset: 2px; }
-/* A narrow screen or large text: the five words go one under another instead of being cut. */
-/* A phone: the five words fit side by side only with every pixel given to them (two-word answers take two lines). */
-@container form (max-width: 23rem) { .freq { gap: 4px; } .freq label { font-size: .8125rem; padding: 6px 0; } }
-@container form (max-width: 18.5rem) { .freq { grid-template-columns: minmax(0, 1fr); gap: 6px; } .freq label { font-size: .875rem; padding: 6px 2px; } }
+.pni-opt:hover { border-color: var(--on-surface); }
+.pni-opt:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.pni-dot { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--outline); }
+.pni-dot .ms { font-size: 18px; visibility: hidden; }
+.pni-opt[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); border-color: transparent; font-weight: 700; }
+.pni-opt[aria-pressed="true"] .pni-dot { border-color: var(--on-primary); }
+.pni-opt[aria-pressed="true"] .pni-dot .ms { visibility: visible; }
+.pni-rest .pni-opt { grid-template-columns: minmax(0, 1fr) auto; font-size: 1rem; }
+.pni-rest .ms { color: var(--primary); }
+.pni-out { border-top: 1px solid var(--outline-variant); padding-top: 8px; }
+.pni-out .btn { margin-left: -12px; }
+.pni-new { display: grid; gap: 24px; }
+.pni-new-in { display: grid; justify-items: center; gap: 14px; text-align: center; padding: 32px 0 16px; }
+.pni-ico { display: grid; place-items: center; width: 88px; height: 88px; border-radius: 28px; background: var(--primary-container); color: var(--on-primary-container); }
+.pni-ico .ms { font-size: 44px; }
+.pni-new h3 { display: grid; gap: 4px; }
+.pni-kick { color: var(--primary); font-weight: 700; font-size: 1.0625rem; }
+.pni-name { font: 700 2rem/1.15 var(--font-display); text-wrap: balance; }
+@media (max-height: 500px) and (min-width: 600px) { .pni-one .pni-opts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pni-one .pni-opts > p { grid-column: 1 / -1; } .pni-one { gap: 12px; } }
+@media (max-height: 560px) { .pni-new-in { padding: 8px 0; } .pni-ico { width: 56px; height: 56px; border-radius: 18px; } .pni-ico .ms { font-size: 30px; } }
 .pni-areas { display: grid; gap: 4px; }
 .pni-areas li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; min-height: 40px; }
 .pni-areas .ms { color: var(--primary); }
