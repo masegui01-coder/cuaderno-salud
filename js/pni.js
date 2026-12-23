@@ -16,7 +16,7 @@ export const PNI = [
     often('dig_dolor', 'Dolor o retortijones de tripa'),
     pick('dig_bano', '¿Cómo vas al baño?', ['Bien, casi a diario', 'Estreñimiento', 'Heces blandas o diarrea', 'Unos días una cosa y otros otra'], [1, 2, 3]),
     pick('dig_antib', 'Antibióticos en los dos últimos años', ['Ninguno', '1 o 2 veces', '3 veces o más', 'No lo sé'], [2]),
-    text('dig_mal', '¿Hay alimentos que te sienten mal?', { hint: 'Cuáles y qué te pasa.' }),
+    text('dig_mal', '¿Hay alimentos que te sienten mal?', { hint: 'Cuáles y qué te pasa.', none: 'Ninguno me sienta mal' }),
   ] },
   { id: 'ene', title: 'Energía', icon: 'bolt', items: [
     often('ene_cansa', 'Cansancio que no se va descansando'),
@@ -53,7 +53,7 @@ export const PNI = [
     pick('dol_rigidez', 'Rigidez al levantarte', ['No', 'Menos de media hora', 'Media hora o más'], [2]),
     often('dol_espalda', 'Contracturas o dolor de cuello o espalda'),
     often('dol_cabeza', 'Dolor de cabeza o migraña'),
-    text('dol_donde', 'Si te duele algo a menudo, ¿dónde y cómo es?'),
+    text('dol_donde', 'Si te duele algo a menudo, ¿dónde y cómo es?', { none: 'No me duele nada a menudo' }),
   ] },
   { id: 'pie', title: 'Piel y pelo', icon: 'face', items: [
     often('pie_pica', 'Eccemas, ronchas o picor'),
@@ -89,11 +89,11 @@ export const PNI = [
     pick('ent_expone', '¿Respiras humo, productos químicos o moho en casa o en el trabajo?', ['No', 'A veces', 'A menudo'], [2]),
   ] },
   { id: 'his', title: 'Tu historia', icon: 'history', items: [
-    text('his_antes', '¿Cuándo fue la última vez que te sentiste bien del todo?', { when: true }),
-    text('his_cambio', '¿Qué pasaba en tu vida cuando empezaste a encontrarte peor?', { when: true, hint: 'Una mudanza, una infección, un parto, una pérdida, mucho trabajo…' }),
+    text('his_antes', '¿Cuándo fue la última vez que te sentiste bien del todo?', { when: true, none: 'No lo recuerdo' }),
+    text('his_cambio', '¿Qué pasaba en tu vida cuando empezaste a encontrarte peor?', { when: true, hint: 'Una mudanza, una infección, un parto, una pérdida, mucho trabajo…', none: 'No lo sé' }),
     pick('his_infancia', 'En tu infancia, ¿tuviste muchas infecciones o antibióticos?', ['No', 'Sí', 'No lo sé'], [1]),
-    text('his_suceso', '¿Algo difícil que creas que te sigue afectando?', { when: true, hint: 'Solo si quieres contarlo: lo leerá quien vea este cuaderno.' }),
-    text('his_mejorar', '¿Qué es lo primero que te gustaría mejorar?'),
+    text('his_suceso', '¿Algo difícil que creas que te sigue afectando?', { when: true, hint: 'Solo si quieres contarlo: lo leerá quien vea este cuaderno.', none: 'Prefiero no contestar' }),
+    text('his_mejorar', '¿Qué es lo primero que te gustaría mejorar?', { none: 'Nada en especial' }),
   ] },
 ];
 
@@ -119,6 +119,26 @@ export function pniAnswers(raw) {
     else if (q.options.some(([k]) => k === v)) out[id] = v;
   }
   return out;
+}
+
+const RECENT = 31 * 864e5;
+/**
+ * Where a person is with the questionnaire, for the page and for the questionnaire itself (so both say the same).
+ * past: the saved ones, newest first. all: the questions that apply, in order. open: the last one was left half way, or
+ * finished with blanks less than a month ago, so it goes on from `answers`: its own and, for what it left blank, those of
+ * the times shortly before (up to one that was begun from nothing on purpose). missing: how many questions are left.
+ */
+export function pniWhere(past, sex, age = null) {
+  const all = PNI.flatMap((area, a) => itemsFor(area, sex, age).map((q, k, list) => ({ q, area, a, k, of: list.length })));
+  const left = (x) => all.filter(({ q }) => !Object.hasOwn(x, q.id)).length;
+  const last = past[0], at = (e) => Date.parse(e.createdAt || ''), answers = {}, whens = {};
+  const open = !!last && left(last.pni.answers) > 0 && (!last.pni.complete || Date.now() - at(last) < RECENT);
+  if (open) for (const e of past) {
+    if (e !== last && !(at(last) - at(e) < RECENT)) break;
+    for (const [k, v] of Object.entries(e.pni.answers)) if (!Object.hasOwn(answers, k)) { answers[k] = v; if (e.pni.whens?.[k]) whens[k] = e.pni.whens[k]; }
+    if (e.pni.anew) break;
+  }
+  return { all, last, open, answers, whens, missing: open ? left(answers) : 0 };
 }
 
 export const questionText = (id) => ITEMS.get(id)?.q || '';

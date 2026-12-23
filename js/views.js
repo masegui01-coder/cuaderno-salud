@@ -5,7 +5,7 @@ import { S, later, laterText, pendingFor, profile, hidden, seenBy, labelOf, prof
 import { U, actions, assetUrl, working, drafts } from './core.js';
 import { fmtWhen } from './when.js';
 import { withVoice, canVoice, storedClips, clipsOf } from './audio.js';
-import { pniCount, pniTotal } from './pni.js';
+import { pniWhere } from './pni.js';
 import { claudeAsks } from './guion.js';
 import {
   HUES, HUE_NAMES, KINDS, FILTERS, METRICS, FICHA, URGENCY, TRIGGERS, AXIS, EVIDENCE,
@@ -451,8 +451,8 @@ function quick(pid) {
 function pniState(pid) {
   const last = pniOf(pid)[0];
   if (!last) return 'Sin hacer. Unos 10 minutos';
-  const n = pniCount(last.pni.answers), of = pniTotal(ficha(pid)?.data?.sex, ageFrom(ficha(pid)?.data?.birth));
-  return !last.pni.complete ? `A medias: ${n} de ${of}` : `Hecho el ${fmtDate(last.date)}${n < of ? `. ${of - n === 1 ? 'Falta 1 respuesta' : `Faltan ${of - n} respuestas`}` : ''}`;
+  const { all, open, missing: n } = pniWhere(pniOf(pid), ficha(pid)?.data?.sex, ageFrom(ficha(pid)?.data?.birth));
+  return open && !last.pni.complete ? `A medias: ${all.length - n} de ${all.length}` : `Hecho el ${fmtDate(last.date)}${open && n ? `. ${n === 1 ? 'Falta 1 respuesta' : `Faltan ${n} respuestas`}` : ''}`;
 }
 
 // ---------- Resumen ----------

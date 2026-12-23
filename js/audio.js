@@ -7,6 +7,7 @@ import { S, voiceOf } from './store.js';
 import { U, actions, onForget, drafts } from './core.js';
 import { openDialog, errorBox, showError, setBusy, isBusy } from './dialogs.js';
 import { newId, AUDIO_MAX, sniffBlob } from './backend.js';
+import { looped, GAP } from './repite.js';
 
 const voz = () => import('./voz.js');   // the engine, only when it is needed
 const MAX_CLIPS = 6;         // audios for one text box (a document holds 120: see store.js and check_shape)
@@ -69,7 +70,7 @@ export function restoreClips() {
       if (!(r.blob instanceof Blob) || !r.blob.size || !r.g) { if (r.k) stashRun('readwrite', (s) => s.delete(r.k)); continue; }
       if ((r.u || '') !== who) continue;   // someone else's: it waits for them, unseen
       const list = waiting.get(r.g) || [];
-      if (!list.some((c) => c.id === r.id)) list.push({ id: r.id, blob: r.blob, mime: r.mime, secs: r.secs, src: r.src, auto: r.auto || '', draft: r.draft || '', typed: !!r.typed, at: r.at, parts: [] });
+      if (!list.some((c) => c.id === r.id)) list.push({ id: r.id, blob: r.blob, mime: r.mime, secs: r.secs, src: r.src, auto: looped(r.auto) ? '' : r.auto || '', draft: looped(r.draft) ? '' : r.draft || '', typed: !!r.typed, at: r.at, parts: [] });
       waiting.set(r.g, list);
     }
     if (rows?.length) changed();
@@ -328,54 +329,114 @@ function micCode(e) {
   return 'mic';
 }
 
-/** Starts recording. Resolves a handle; `onEnd(blob, secs, why)` is called once, however it ends. Throws { code }. */
+const MIC = { audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } };
+
+/**
+ * Starts recording. Resolves a handle; `onEnd(blobs, secs, why)` is called once, however it ends. Throws { code }.
+ * Each stretch between two pauses is a recording of its own, whole and with its own start: pausing and going on inside
+ * one file leaves it damaged on some phones (the voice slowed down or cut up), and nothing can be made out of it after.
+ */
 async function record({ onTick, onEnd, onPause, onPiece }) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw { code: 'norec' };
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }); } catch (e) { throw { code: micCode(e) }; }
+  let stream = null, ctx = null, meter = null, level = null, rec = null;
   const type = REC_TYPES.find((t) => MediaRecorder.isTypeSupported?.(t));
-  let rec;
-  try { rec = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32000 }); } catch { stream.getTracks().forEach((t) => t.stop()); throw { code: 'norec' }; }
-  const chunks = [];
-  let secs = 0, kept = 0, last = performance.now(), over = false, why = 'stop', level = 0, ctx = null, meter = null;
-  // The level shown while recording: it tells the person the microphone is really hearing them.
-  try {
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const an = ctx.createAnalyser(); an.fftSize = 512;
-    ctx.createMediaStreamSource(stream).connect(an);
-    ctx.resume?.().catch(() => {});
-    const buf = new Uint8Array(an.fftSize);
-    meter = () => { an.getByteTimeDomainData(buf); let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128)); level = Math.min(1, peak / 90); };
-  } catch { /* no meter: the recording goes on without it */ }
-  const free = () => { clearInterval(timer); stream.getTracks().forEach((t) => t.stop()); ctx?.close().catch(() => {}); document.removeEventListener('visibilitychange', hidden); };
-  const end = (reason) => { if (over) return; over = true; why = reason; try { if (rec.state !== 'inactive') rec.stop(); else done(); } catch { done(); } };
-  let finished = false;
-  const done = () => { if (finished) return; finished = true; free(); onEnd(new Blob(chunks, { type: (rec.mimeType || type || '').split(';')[0] }), secs, why); };
-  rec.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
-  rec.onstop = done;
-  rec.onerror = () => end('cut');
-  // The microphone taken away (a call comes in, it is unplugged): what was recorded until then is kept.
-  for (const t of stream.getTracks()) t.onended = () => end('cut');
+  const takes = [];            // the stretches already finished
+  let chunks = [], closing = Promise.resolve();
+  let state = 'paused';        // recording · paused · opening (the microphone, to go on) · over
+  let secs = 0, takeAt = 0, kept = 0, last = performance.now(), told = false, muteTimer = 0;
+  const kind = (r) => (r?.mimeType || type || '').split(';')[0];
+  const dropMic = () => { clearTimeout(muteTimer); stream?.getTracks().forEach((t) => { t.onended = t.onmute = t.onunmute = null; t.stop(); }); stream = null; ctx?.close().catch(() => {}); ctx = null; meter = null; level = null; };
+
+  async function openMic() {
+    try { stream = await navigator.mediaDevices.getUserMedia(MIC); } catch (e) { throw { code: micCode(e) }; }
+    // The level shown while recording: it tells the person the microphone is really hearing them.
+    try {
+      const c = ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const an = c.createAnalyser(); an.fftSize = 512;
+      c.createMediaStreamSource(stream).connect(an);
+      c.resume?.().catch(() => {});
+      const buf = new Uint8Array(an.fftSize);
+      meter = () => { if (c.state !== 'running') { level = null; return; } an.getByteTimeDomainData(buf); let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128)); level = Math.min(1, peak / 90); };
+    } catch { /* no meter: the recording goes on without it */ }
+    for (const t of stream.getTracks()) {
+      // The microphone taken away (a call comes in, it is unplugged): what was recorded until then is kept.
+      t.onended = () => end('cut');
+      // The phone keeps the microphone but sends nothing (another app has it): it pauses, instead of recording silence.
+      t.onmute = () => { clearTimeout(muteTimer); muteTimer = setTimeout(() => { if (t.muted) interrupted(); }, 1500); };
+      t.onunmute = () => clearTimeout(muteTimer);
+    }
+  }
+  function startTake() {
+    const mine = [];
+    let r;
+    try { r = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32000 }); } catch { throw { code: 'norec' }; }
+    r.ondataavailable = (e) => { if (e.data?.size) mine.push(e.data); };
+    r.onerror = () => end('cut');
+    chunks = mine; rec = r; takeAt = kept = secs; last = performance.now();
+    r.start(1000);   // a piece every second: an interruption loses at most the last one
+    state = 'recording';
+  }
+  /** Ends the stretch under way and keeps it; what comes after waits for its last piece. */
+  function endTake() {
+    const r = rec, mine = chunks;
+    rec = null;
+    if (!r) return;
+    closing = closing.then(() => new Promise((ok) => {
+      const n = () => { clearTimeout(late); if (mine.length) takes.push(new Blob(mine, { type: kind(r) })); ok(); };
+      const late = setTimeout(n, 3000);   // a browser that never says it has finished: what there is, is kept
+      if (r.state === 'inactive') { n(); return; }
+      r.onstop = n;
+      try { r.stop(); } catch { n(); }
+    }));
+  }
+  const piece = () => ({ take: takeAt, blob: new Blob(chunks, { type: kind(rec) }), secs: secs - takeAt });
+  function interrupted() {
+    if (state !== 'recording') return;
+    state = 'paused';
+    if (chunks.length) onPiece?.(piece());
+    endTake(); dropMic();
+    onPause?.(secs);
+  }
+  const free = () => { clearInterval(timer); dropMic(); document.removeEventListener('visibilitychange', hidden); };
+  function end(why) {
+    if (state === 'over') return;
+    state = 'over';
+    endTake();
+    closing.then(() => { free(); if (!told) { told = true; onEnd(takes, secs, why); } });
+  }
   // Leaving the screen pauses instead of recording a pocket; what was said stays.
-  const hidden = () => { if (document.hidden && rec.state === 'recording') { rec.pause(); try { rec.requestData(); } catch { /* not while paused, in some browsers */ } onPause?.(true, () => new Blob(chunks, { type: (rec.mimeType || type || '').split(';')[0] }), secs); } };
+  const hidden = () => { if (document.hidden) interrupted(); };
+
+  await openMic();
+  try { startTake(); } catch (e) { dropMic(); throw e; }
   document.addEventListener('visibilitychange', hidden);
   const timer = setInterval(() => {
     const now = performance.now();
-    if (rec.state === 'recording') { secs += (now - last) / 1000; meter?.(); } else level = 0;
+    if (state === 'recording') { secs += (now - last) / 1000; meter?.(); }
     last = now;
-    onTick(secs, level, rec.state === 'paused');
+    onTick(secs, state === 'recording' ? level : 0, state !== 'recording');
     // What has been said so far is put somewhere safe every few seconds: a reload or a crash loses only the last ones.
-    if (secs - kept >= 3 && chunks.length) { kept = secs; onPiece?.(() => new Blob(chunks, { type: (rec.mimeType || type || '').split(';')[0] }), secs); }
+    if (state === 'recording' && secs - kept >= 3 && chunks.length) { kept = secs; onPiece?.(piece()); }
     if (secs >= REC_MAX) end('max');
   }, 100);
-  rec.start(1000);   // a piece every second: an interruption loses at most the last one
   return {
-    pause: () => { if (rec.state === 'recording') rec.pause(); },
-    resume: () => { if (rec.state === 'paused') { last = performance.now(); rec.resume(); } },
-    get paused() { return rec.state === 'paused'; },
+    pause() { if (state !== 'recording') return; state = 'paused'; if (chunks.length) onPiece?.(piece()); endTake(); },
+    /** Goes on in a new stretch. The microphone is asked for again when the phone took it away. Throws { code }. */
+    async resume() {
+      if (state !== 'paused') return;
+      state = 'opening';
+      try {
+        await closing;
+        const t = stream?.getAudioTracks()[0];
+        if (!t || t.readyState !== 'live' || t.muted) { dropMic(); await openMic(); }
+        if (state !== 'opening') { dropMic(); return; }   // finished or thrown away meanwhile
+        startTake();
+      } catch (e) { if (state === 'opening') state = 'paused'; throw e; }
+    },
+    get paused() { return state === 'paused'; },
     stop: () => end('stop'),
     // Thrown away: nothing of it is kept anywhere.
-    discard: () => { finished = true; over = true; try { rec.stop(); } catch { /* already stopped */ } free(); },
+    discard: () => { told = true; state = 'over'; endTake(); free(); },
   };
 }
 
@@ -388,6 +449,7 @@ const FAIL_COPY = {
   memory: 'A este dispositivo le falta memoria para transcribir este audio. Cierra otras pestañas y vuelve a intentarlo, o hazlo desde otro dispositivo.',
   engine: 'No se ha podido transcribir en este dispositivo. Vuelve a intentarlo, o hazlo desde otro.',
   empty: 'No se ha entendido ninguna palabra en el audio. Escúchalo: si se oye bien, escribe tú lo que dice.',
+  garbled: 'En este audio casi todo se oye mal y no se ha podido pasar a texto. Escúchalo: si no se entiende, grábalo otra vez con el móvil cerca y sin ruido. Si se oye bien, escribe tú lo que dice.',
   format: 'Este dispositivo no sabe abrir este audio, así que no puede transcribirlo. Se puede guardar tal cual y transcribirlo desde otro dispositivo.',
 };
 // The engine is fetched when it is first needed; without connection that is said as such.
@@ -402,12 +464,12 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   // The Claude notebook cannot fetch the voice model: there an audio is kept, heard and written by hand.
   const owner = S.mode === 'owner';
   // An audio that is already in the notebook is worked on as a copy: what the store holds is never touched.
-  let given = late && first ? { ...first } : first, clip = given, rec = null, ctl = null, closed = false, stage = '';
+  let given = late && first ? { ...first, auto: looped(first.auto) ? '' : first.auto } : first, clip = given, rec = null, ctl = null, closed = false, stage = '';
   let byHand = false;        // the review is the person writing what the audio says, not checking the machine
   let revKey = '';           // where the text under review is kept meanwhile
   let batch = [];            // several audios picked at once: put into words one after another, checked together
   const sounds = new Map();  // audio → its decoded sound, kept only until it has been transcribed
-  let partial = null;        // id of the piece of a recording put aside while it is being made
+  const partial = new Map();   // the pieces of a recording put aside while it is being made: start of the stretch → id
   let awake = null;          // releases the screen, while something here needs it on
   const sleep = () => { awake?.(); awake = null; };
   const todo = () => (batch.length ? batch : clip ? [clip] : []);
@@ -416,7 +478,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   const picker = h('input', { type: 'file', id: 'voz-file', accept: PICK, multiple: true, hidden: true, onchange: (e) => { const files = [...(e.target.files || [])]; e.target.value = ''; if (files.length) picked(files); } });
   const tell = (t) => { status.textContent = ''; setTimeout(() => { status.textContent = t; }, 50); };
   const room = () => { const b = box?.(); const max = Number(b?.getAttribute('maxlength')) || 8000; return Math.max(0, max - (b?.value.trim().length || 0) - 1); };
-  const dropPartial = () => { if (partial) del(group(pid, key), partial); partial = null; };
+  const dropPartial = () => { for (const id of partial.values()) del(group(pid, key), id); partial.clear(); };
 
   const api = openDialog({
     title: late ? (owner ? 'Escribir lo que dice el audio' : 'Transcribir el audio') : 'Contarlo con un audio', key: 'voz',
@@ -481,9 +543,22 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     foot(
       // More than a few seconds of someone talking is not thrown away by one tap next to «Pausar»: it is asked once.
       b('', 'voz-discard', 'delete', 'Descartar', () => { if (seconds >= 5) askDiscard(); else throwAway(); }),
-      b('tonal', 'voz-pause', 'pause', 'Pausar', () => { if (!rec) return; if (rec.paused) { rec.resume(); $('voz-left').hidden = true; } else rec.pause(); paintPause(); }),
+      b('tonal', 'voz-pause', 'pause', 'Pausar', () => { if (!rec) return; if (rec.paused) goOn(); else { rec.pause(); paintPause(); } }),
       b('filled', 'voz-stop', 'stop', 'Terminar', () => rec?.stop()));
     paintPause(true);
+  }
+  /** «Seguir»: the button says so once the microphone is really on again. */
+  async function goOn() {
+    const mine = rec, p = $('voz-pause');
+    $('voz-left').hidden = true;
+    p?.setAttribute('aria-disabled', 'true');
+    try { await mine.resume(); } catch (e) {
+      if (rec !== mine || closed) return;
+      $('voz-left-text').textContent = `${MIC_COPY[e?.code] || MIC_COPY.mic} Lo que ya habías dicho está a salvo: pulsa «Seguir» para probar otra vez o «Terminar» para usarlo.`;
+      $('voz-left').hidden = false;
+    }
+    $('voz-pause')?.removeAttribute('aria-disabled');
+    if (rec === mine) paintPause();
   }
   function askDiscard() {
     if (!rec) return;
@@ -492,20 +567,23 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     $('voz-ask-text').textContent = `¿Descartar la grabación? Llevas ${clock(seconds)} y no se podrá recuperar.`;
     $('voz-ask').hidden = false; $('voz-left').hidden = true;
     foot(
-      b('filled', 'voz-ask-no', 'mic', 'No, seguir grabando', () => { $('voz-ask').hidden = true; if (!was) rec?.resume(); recFoot(); focus('#voz-stop'); }),
+      b('filled', 'voz-ask-no', 'mic', 'No, seguir grabando', () => { $('voz-ask').hidden = true; recFoot(); if (!was) goOn(); focus('#voz-stop'); }),
       b('', 'voz-ask-yes', 'delete', 'Sí, descartar', throwAway));
     focus('#voz-ask-no');
   }
   let seconds = 0;
   const levels = [];
+  let hush$ = 0;   // tenths of a second without hearing anything
   function tick(secs, level, paused) {
     const t = $('voz-time');
     if (!t || stage !== 'rec') return;
     seconds = secs;
     t.textContent = clock(secs);
-    const left = REC_MAX - secs;
-    if (left <= 30) { $('voz-max').textContent = `Quedan ${Math.ceil(left)} segundos.`; $('voz-max').classList.add('err-text'); }
-    levels.push(paused ? 0 : level);
+    const left = REC_MAX - secs, max = $('voz-max');
+    hush$ = paused || level == null || level > 0.03 ? 0 : hush$ + 1;
+    const line = left <= 30 ? `Quedan ${Math.ceil(left)} segundos.` : hush$ >= 60 ? 'No se oye nada. Acerca el móvil y habla más alto.' : `Se para sola a los ${REC_MAX / 60} minutos.`;
+    if (max.textContent !== line) { max.textContent = line; max.classList.toggle('err-text', left <= 30 || hush$ >= 60); if (hush$ >= 60 && left > 30) tell(line); }
+    levels.push(paused ? 0 : level || 0);
     if (levels.length > 24) levels.shift();
     const bars = $('voz-level').children;
     for (let i = 0; i < bars.length; i++) bars[i].style.setProperty('--v', String(levels[levels.length - bars.length + i] ?? 0));
@@ -519,34 +597,57 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     if (!quiet) tell(rec.paused ? 'En pausa.' : 'Grabando.');
   }
   // What has been said so far, put somewhere safe every few seconds: a reload in the middle brings it back.
-  function keepPiece(piece, secs) {
+  function keepPiece({ take, blob, secs }) {
     if (late || closed) return;
-    put(group(pid, key), { id: (partial ||= newId()), blob: piece(), mime: '', secs, src: 'rec', auto: '', at: new Date().toISOString() });
+    if (!partial.has(take)) partial.set(take, newId());
+    put(group(pid, key), { id: partial.get(take), blob, mime: '', secs, src: 'rec', auto: '', at: new Date().toISOString() });
   }
   // Leaving the screen, or the phone locking it: the recording pauses, and the person is told at what second.
-  function left(_, piece, secs) {
+  function left(secs) {
     if (stage !== 'rec' || !rec) return;
-    $('voz-left-text').textContent = `La grabación se paró en ${clock(secs)}, al apagarse la pantalla o salir de esta ventana. Lo que habías dicho hasta ahí está a salvo. Pulsa «Seguir» para continuar.`;
+    $('voz-left-text').textContent = `La grabación se paró en ${clock(secs)}, al apagarse la pantalla, salir de esta ventana o usar otra aplicación el micrófono. Lo que habías dicho hasta ahí está a salvo. Pulsa «Seguir» para continuar.`;
     $('voz-left').hidden = false; $('voz-ask').hidden = true;
     recFoot();
     tell(`La grabación se paró en ${spoken(secs)}. Pulsa Seguir para continuar.`);
-    keepPiece(piece, secs);
   }
   // The notebook stopped being shared in the middle: what has been said is kept, and the page hands it back.
   let ended = null;
   api.el.handOver = async () => { if (!rec) return; const kept = new Promise((r) => { ended = r; }); rec.stop(); await Promise.race([kept, new Promise((r) => setTimeout(r, 3000))]); };
   async function recorded(...a) { try { await keepRecording(...a); } finally { ended?.(); ended = null; } }
-  async function keepRecording(blob, secs, why) {
+  async function keepRecording(takes, secs, why) {
     rec = null; sleep();
     if (closed) { dropPartial(); return; }
+    let blob = takes[0] || new Blob([]), sound = null;
+    if (takes.length > 1) {
+      show('opening', h('div', { class: 'voice-wait', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), h('p', null, 'Preparando la grabación…')));
+      foot();
+      try { const j = await (await engine()).joined(takes); blob = j.blob; sound = j.pcm; } catch { await keepTakes(takes, secs, why); return; }
+      if (closed) { dropPartial(); return; }
+    }
     if (secs < 1 || !blob.size) { dropPartial(); choose('No se ha grabado nada. Mantén la grabación al menos un segundo.'); return; }
     const mime = await sniffBlob(blob);
     if (!mime) { dropPartial(); choose('La grabación no ha salido en un formato que se pueda guardar. Prueba con otro navegador o sube un audio ya grabado.'); return; }
     clip = { id: newId(), blob, mime, secs, src: 'rec', auto: '', at: new Date().toISOString(), parts: [] };
+    if (sound) sounds.set(clip, sound);
     if (!late) addClip(pid, key, clip);   // safe from here on, whatever happens next
     dropPartial();                          // the whole recording is kept now: its piece is not needed
     tell(why === 'max' ? 'Se ha llegado al máximo. Grabación terminada.' : why === 'cut' ? 'La grabación se ha interrumpido. Lo grabado se ha guardado.' : 'Grabación terminada.');
     ready(why === 'max' ? `Se ha llegado al máximo de ${REC_MAX / 60} minutos. Si te queda algo por contar, graba otro audio después.` : why === 'cut' ? 'La grabación se ha interrumpido (¿una llamada?). Lo que habías grabado está aquí.' : '');
+  }
+
+  /** The stretches could not be put together here: each stays as an audio of its own, one after another. */
+  async function keepTakes(takes, secs, why) {
+    const good = [];
+    for (const blob of takes.slice(0, Math.max(1, MAX_CLIPS - clipsOf(pid, key).length))) {
+      const mime = await sniffBlob(blob);
+      if (mime) good.push({ id: newId(), blob, mime, secs: secs / takes.length, src: 'rec', auto: '', at: new Date().toISOString(), parts: [] });
+    }
+    if (closed) { dropPartial(); return; }
+    if (!good.length) { choose('La grabación no ha salido en un formato que se pueda guardar. Prueba con otro navegador o sube un audio ya grabado.'); return; }
+    if (!late) for (const c of good) addClip(pid, key, c);
+    if (good.length === takes.length) dropPartial();
+    batch = good; clip = good[0];
+    ready(`La grabación se ha guardado en ${good.length} audios, uno por cada vez que seguiste.${why === 'cut' ? ' Se interrumpió antes de terminar.' : ''}`);
   }
 
   // ----- 2b. Audios that already exist: one or several -----
@@ -726,6 +827,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     const tips = h('div', { class: 'voice-tips stack tight', id: 'voz-tips' });
     show('review', note(message), heard(),
       // Where a machine goes wrong matters most: said before the text, not after it.
+      !hand && text.includes(GAP) ? h('div', { class: 'notice warn', id: 'voz-gap' }, icon('warning'), h('div', null, `Hay algún trozo que no se ha entendido: está marcado como «${GAP}». Escucha el audio y escríbelo, o bórralo.`)) : null,
       hand ? null : h('p', { class: 'voice-check', id: 'voz-check' }, icon('edit_note'), h('span', null, h('b', null, 'Lo ha escrito una máquina y se equivoca.'), ' Comprueba sobre todo los nombres de los medicamentos, las dosis y las fechas.')),
       tips,
       h('div', { class: 'field', id: 'voz-review-f' }, h('label', { for: 'voz-review' }, hand ? 'Lo que dice el audio' : 'Revisa el texto'), area,

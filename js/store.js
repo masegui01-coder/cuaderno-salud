@@ -1,6 +1,7 @@
 // Data layer. Nothing here ever deletes: entries, aclaraciones, ficha versions, valoraciones
 // and suggested tests are only added, and a test's status keeps its own dated history.
 
+import { looped, calm } from './repite.js';
 import { num, isDay, isWhen, isStamp } from './dom.js';
 import { readWhole, joinTexts } from './ficha.js';
 import { INTENSITY, DOC_TYPES, KINDS, TRIGGERS, URGENCY, FICHA_FIELDS, MEASURE_INPUTS, AXIS, EVIDENCE } from './model.js';
@@ -180,7 +181,8 @@ const KEEP = {
 const R = { entries: [], profiles: [] };      // entries as they are stored
 // An audio nobody has put into words: it has no text of its own, or the entry it is the text of was saved empty
 // (whatever the audio says about itself, an entry without a word still needs its transcription).
-const mute = (c) => !c.auto && !c.typed;
+// (nor has one whose text is the machine going round in circles, «por favor por favor…»: it can be put into words again)
+const mute = (c) => (!c.auto && !c.typed) || looped(c.auto);
 const wordless = (e, c) => mute(c) || (c.slot === 'text' && !e.text.trim() && !e.qa.length);
 const heardMemo = new Map();      // entry id → { raw, key, doc }: the same object while nothing changes
 // The transcripts saved afterwards, by the document that holds their audio. One for each audio: the first that
@@ -219,12 +221,14 @@ function hear() {
     const dated = late.find((t) => t.date);
     // Each transcript goes where its audio was told: an answer, the note of a document, or the entry's own text.
     const slotOf = (t) => e.audio.find((c) => c.id === t.clip)?.slot || 'text';
+    // A machine that went round in circles wrote pages of the same words: that is read as a gap (what is stored stays).
+    const own = (t, slot) => (e.audio.some((c) => c.slot === slot && looped(c.auto)) ? calm(t) : t);
     const answer = (t) => { const s = slotOf(t); return s.startsWith('qa:') && e.qa.some((x) => x.id === s.slice(3)) ? s.slice(3) : ''; };
     const forNote = (t) => slotOf(t) === 'note' && e.kind === 'file';
     const doc = {
       ...e,
-      text: [e.text, ...late.filter((t) => !answer(t) && !forNote(t)).map((t) => t.text)].filter(Boolean).join('\n\n'),
-      note: [e.note, ...late.filter(forNote).map((t) => t.text)].filter(Boolean).join('\n\n'),
+      text: [own(e.text, 'text'), ...late.filter((t) => !answer(t) && !forNote(t)).map((t) => t.text)].filter(Boolean).join('\n\n'),
+      note: [own(e.note, 'note'), ...late.filter(forNote).map((t) => t.text)].filter(Boolean).join('\n\n'),
       qa: late.some(answer) ? e.qa.map((x) => ({ ...x, a: [x.a, ...late.filter((t) => answer(t) === x.id).map((t) => t.text)].join('\n') })) : e.qa,
       ...(!e.date && dated ? { date: dated.date, prec: dated.prec } : {}),
       audio: e.audio.map((c) => (mine.has(c.id) ? { ...c, auto: mine.get(c.id).auto || mine.get(c.id).text, late: mine.get(c.id).id } : c)),

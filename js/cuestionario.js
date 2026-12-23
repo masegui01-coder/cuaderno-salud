@@ -6,29 +6,17 @@ import { h, icon, fmtDate, ageFrom, snackbar } from './dom.js';
 import { later, laterText, ficha, pniOf } from './store.js';
 import { actions, sess } from './core.js';
 import { openDialog, errorBox, showError, setBusy, isBusy, areaRow } from './dialogs.js';
-import { PNI, PNI_NOTE, PNI_ADULT, itemsFor, pniTotal, pniCount, pniAnswers, pniTop } from './pni.js';
+import { PNI, PNI_NOTE, PNI_ADULT, itemsFor, pniTotal, pniCount, pniAnswers, pniTop, pniWhere, answerText } from './pni.js';
 import { whenField, moment } from './when.js';
 
-const RECENT = 31 * 864e5;   // answers this old at most fill in what the last time was left blank
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export function openPni(pid) {
   const data = ficha(pid)?.data || {};
   const age = ageFrom(data.birth);
   const total = pniTotal(data.sex, age);
-  // Every question that applies to this person, in order, with the section it belongs to.
-  const all = PNI.flatMap((area, a) => itemsFor(area, data.sex, age).map((q, k, list) => ({ q, area, a, k, of: list.length })));
-  const past = pniOf(pid), last = past[0];
-  const gaps = (x) => all.filter(({ q }) => !Object.hasOwn(x, q.id)).length;
+  const from = pniWhere(pniOf(pid), data.sex, age), { all, last } = from;
   const kept = sess.get('pni.' + pid);
-  // The last one was left half way, or finished with blanks: it goes on from there. Blanks answered another recent time are not asked again.
-  const open = !!last && (!last.pni.complete || (gaps(last.pni.answers) > 0 && Date.now() - Date.parse(last.createdAt || '') < RECENT));
-  const from = { answers: {}, whens: {} };
-  if (open) for (const e of past) {
-    if (e !== last && !(Date.parse(last.createdAt || '') - Date.parse(e.createdAt || '') < RECENT)) break;
-    for (const [k, v] of Object.entries(e.pni.answers)) if (!Object.hasOwn(from.answers, k)) { from.answers[k] = v; if (e.pni.whens?.[k]) from.whens[k] = e.pni.whens[k]; }
-    if (e.pni.anew) break;   // that time it was begun from nothing on purpose
-  }
   const answers = {}, whens = {};
   const load = (x) => {
     for (const o of [answers, whens]) for (const k of Object.keys(o)) delete o[k];
@@ -36,21 +24,28 @@ export function openPni(pid) {
     for (const [k, v] of Object.entries(x.whens || {})) { const m = moment(v); if (m && answers[k]) whens[k] = m; }
     return JSON.stringify([answers, whens]);
   };
-  let began = load(from), again = open;   // again: goes on from what was already saved
+  let again = from.open && kept?.again !== false;   // goes on from what was already saved (false: begun from nothing on purpose)
+  let began = load(again ? from : {});
   if (kept) load(kept);
-  let trail = [], here = null, saved = false, quiet = 0;
+  let trail = [], here = null, saved = false, quiet = 0, shownAt = 0, timer = 0, sure = false;
   const missing = () => all.map((x, i) => i).filter((i) => !Object.hasOwn(answers, all[i].q.id));
   let onlyMissing = false;
 
   const api = openDialog({
     title: 'Cuestionario PNI', key: 'pni', wide: true, build: intro,
     dirty: () => !saved && JSON.stringify([answers, whens]) !== began,
-    guardText: 'Si sales así, se pierde lo que has contestado hoy. Para guardarlo, pulsa «Guardar y seguir otro día».',
-    keepText: 'Volver al cuestionario', dropText: 'Salir sin guardar',
+    guardText: '¿Guardar lo que has contestado? Otro día sigues donde lo dejas.',
+    saveText: 'Guardar y salir', onSave: async (btn, guard) => {
+      await save(false, btn);
+      if (saved) return;
+      guard.hidden = true;   // it could not be saved: the reason is on the page behind
+      api.el.querySelector('.dlg-foot .btn.filled, .dlg-foot .btn')?.focus();
+    },
+    keepText: 'Volver', dropText: 'Salir sin guardar',
     onDiscard: () => { saved = true; sess.del('pni.' + pid); },
   });
   api.el.classList.add('pni');
-  const keep = () => sess.set('pni.' + pid, { answers, whens });
+  const keep = () => sess.set('pni.' + pid, { answers, whens, again });
 
   function intro() {
     const n = pniCount(answers), left = missing().length;
@@ -58,7 +53,8 @@ export function openPni(pid) {
       title: 'Cuestionario PNI',
       body: h('div', { class: 'stack', style: 'gap:20px' },
         n ? h('div', { class: 'notice', id: 'pni-left' }, icon('history'), h('div', null,
-          left ? `Tienes ${plural(n, 'respuesta', 'respuestas')} de otra vez y ${left === 1 ? 'falta 1 pregunta' : `faltan ${left} preguntas`}. Te preguntaré solo lo que falta.` : 'Ya has contestado todas las preguntas. Solo falta guardarlo.')) : null,
+          left ? `Ya tienes ${plural(n, 'respuesta', 'respuestas')}${again && !kept && last ? ` (lo último, del ${fmtDate(last.date)})` : ''} y ${left === 1 ? 'falta 1 pregunta' : `faltan ${left} preguntas`}. Te preguntaré solo lo que falta.` : 'Ya has contestado todas las preguntas. Solo falta guardarlo.')) : null,
+        errorBox('pni-error'),
         h('p', { class: 'prose' }, PNI_NOTE),
         h('ul', { class: 'bullets' },
           h('li', null, icon('quiz'), h('span', null, `${total} preguntas, de una en una, en ${PNI.length} secciones. Se tarda unos 10 minutos.`)),
@@ -67,7 +63,13 @@ export function openPni(pid) {
           h('li', null, icon('auto_awesome'), h('span', null, later() ? `Claude las valorará junto con tu historial ${laterText()}.` : 'Al terminar, Claude las valora junto con el historial.'))),
         age != null && age < PNI_ADULT ? h('div', { class: 'notice', id: 'pni-young' }, icon('info'), h('div', null, 'Este cuestionario está pensado para personas adultas. Con un niño o una niña, contesta solo lo que tenga sentido y salta lo demás.')) : null,
         last?.pni.complete && !n ? h('p', { class: 't-small muted' }, `La última vez lo completaste el ${fmtDate(last.date)}. Repetirlo sirve para ver qué ha cambiado.`) : null,
-        n && again && !kept ? h('div', null, h('button', { type: 'button', class: 'btn', id: 'pni-anew', onclick: () => { again = false; began = load({}); trail = []; onlyMissing = false; enter(0); } }, icon('refresh'), 'Empezar de cero')) : null),
+        n ? h('div', { class: 'row' },
+          h('button', { type: 'button', class: 'btn', id: 'pni-mine', onclick: () => { trail = []; mine(); } }, icon('edit_note'), 'Ver o cambiar mis respuestas'),
+          h('button', { type: 'button', class: 'btn', id: 'pni-anew', onclick: (e) => {
+            // Something answered today and not saved would go: that is asked first. What was saved stays in the history.
+            if (!sure && JSON.stringify([answers, whens]) !== began) { sure = true; e.currentTarget.replaceChildren(icon('refresh'), 'Sí, quitar lo de hoy y empezar de cero'); return; }
+            again = false; began = load({}); keep(); trail = []; onlyMissing = false; enter(0);
+          } }, icon('refresh'), 'Empezar de cero')) : null),
       foot: [
         h('button', { type: 'button', class: 'btn', onclick: () => api.requestClose() }, 'Ahora no'),
         h('button', { type: 'button', class: 'btn filled', id: 'pni-start', onclick: () => { trail = []; onlyMissing = n > 0; if (left) enter(missing()[0]); else review(); } }, n ? 'Seguir' : 'Empezar', icon('arrow_forward')),
@@ -76,100 +78,111 @@ export function openPni(pid) {
   }
 
   // ---------- Moving ----------
-  /** To a question; first, when its section has not been started, the screen that says so. */
-  function enter(i, known = false) {
-    const { area } = all[i];
-    const fresh = !known && !itemsFor(area, data.sex, age).some((q) => Object.hasOwn(answers, q.id)) && all[i].k === 0;
-    if (fresh) section(i); else ask(i);
-  }
+  /** To a question; first, when it belongs to another section than the one before, the screen that says so. */
+  const enter = (i, before = -1) => { if (before < 0 || all[i].a !== all[before].a) section(i); else ask(i); };
   const goOn = (i) => {
     if (!whensOk()) return;
+    if (here.one) { goBack(); return; }   // one answer looked up to change it: back to the list
     trail.push(here);
     const to = onlyMissing ? missing().find((x) => x > i) : i + 1 < all.length ? i + 1 : null;
-    if (to == null) review(); else enter(to);
+    if (to == null) review(); else enter(to, i);
   };
   const goBack = () => {
+    if (!whensOk()) return;
     const was = trail.pop();
     if (!was) { here = null; api.set(intro()); api.el.querySelector('#pni-start')?.focus(); return; }
-    if (was.kind === 'section') section(was.i); else if (was.kind === 'review') review(); else ask(was.i);
+    if (was.kind === 'section') section(was.i); else if (was.kind === 'review') review(); else if (was.kind === 'mine') mine(was.i); else ask(was.i);
   };
 
   const progress = (i) => h('div', { class: 'pni-bar', 'aria-hidden': 'true' }, PNI.map((area, k) => {
     const mine = itemsFor(area, data.sex, age), done = mine.filter((q) => Object.hasOwn(answers, q.id)).length;
     return h('i', { class: k === all[i]?.a ? 'on' : '', style: `--p:${mine.length ? Math.round(done / mine.length * 100) : 0}%` });
   }));
-  const laterBtn = () => h('div', { class: 'pni-out' }, h('button', { type: 'button', class: 'btn', id: 'pni-later', onclick: (e) => save(false, e.currentTarget) }, icon('schedule'), h('span', { class: 'lbl' }, 'Guardar y seguir otro día')));
-  const backBtn = () => h('button', { type: 'button', class: 'btn', id: 'pni-back', onclick: goBack }, icon('arrow_back'), 'Anterior');
+  const laterBtn = () => pniCount(answers) > 0 && h('div', { class: 'pni-out' }, h('button', { type: 'button', class: 'btn', id: 'pni-later', onclick: (e) => save(false, e.currentTarget) }, icon('schedule'), h('span', { class: 'lbl' }, 'Guardar y seguir otro día')));
+  const backBtn = () => h('button', { type: 'button', class: 'btn', id: 'pni-back', onclick: goBack }, icon('arrow_back'), h('span', { class: 'lbl' }, 'Anterior'));
   function show(parts, focus) {
-    quiet = Date.now() + 350;   // a double tap answers one question, not two
+    clearTimeout(timer);
+    shownAt = Date.now(); quiet = shownAt + 350;   // a double tap answers one question, not two
     api.set(parts);
     const el = api.el.querySelector(focus);
     el?.focus({ preventScroll: true });
   }
 
   function section(i) {
-    const { area, a } = all[i], n = itemsFor(area, data.sex, age).length;
+    const { area, a, of } = all[i], n = onlyMissing ? missing().filter((x) => all[x].a === a).length : of;
     here = { kind: 'section', i };
     show({
       title: 'Cuestionario PNI',
       body: h('div', { class: 'pni-new' }, progress(i),
         h('div', { class: 'pni-new-in' },
           h('span', { class: 'pni-ico' }, icon(area.icon)),
-          h('h3', { id: 'pni-sec', tabindex: '-1' }, h('span', { class: 'pni-kick' }, a ? 'Nueva sección' : 'Primera sección'), h('span', { class: 'sr-only' }, ': '), h('span', { class: 'pni-name' }, area.title)),
-          h('p', { class: 'muted' }, `Sección ${a + 1} de ${PNI.length} · ${plural(n, 'pregunta', 'preguntas')}`)),
-        errorBox('pni-error'), pniCount(answers) ? laterBtn() : null),
+          h('h3', { id: 'pni-sec', tabindex: '-1' }, h('span', { class: 'pni-kick' }, a || n < of ? 'Nueva sección' : 'Primera sección'), h('span', { class: 'sr-only' }, ': '), h('span', { class: 'pni-name' }, area.title)),
+          h('p', { class: 'muted' }, `Sección ${a + 1} de ${PNI.length} · ${n < of ? (n === 1 ? 'Falta 1 pregunta' : `Faltan ${n} preguntas`) : plural(n, 'pregunta', 'preguntas')}`)),
+        errorBox('pni-error'), laterBtn()),
       foot: [backBtn(), h('button', { type: 'button', class: 'btn filled', id: 'pni-go', onclick: () => { if (Date.now() < quiet) return; trail.push(here); ask(i); } }, 'Empezar', icon('arrow_forward'))],
     }, '#pni-sec');
   }
 
-  function ask(i) {
+  function ask(i, one = false) {
     const { q, area, a, k, of } = all[i], id = 'pni-' + q.id;
-    here = { kind: 'ask', i };
+    here = { kind: 'ask', i, one };
     const has = () => Object.hasOwn(answers, q.id);
-    const main = h('button', { type: 'button', id: 'pni-next', onclick: () => { if (Date.now() >= quiet) goOn(i); } });
-    const label = () => { main.className = 'btn ' + (has() ? 'filled' : 'tonal'); main.replaceChildren(has() ? 'Siguiente' : 'Saltar', icon('arrow_forward')); };
+    const main = h('button', { type: 'button', id: 'pni-next', onclick: () => { if (Date.now() >= (has() ? quiet : shownAt + 600)) goOn(i); } });   // (skipping twice by accident takes longer)
+    const label = () => { main.className = 'btn ' + (has() ? 'filled' : 'tonal'); main.replaceChildren(one ? 'Hecho' : has() ? 'Siguiente' : 'Saltar', icon(one ? 'check' : 'arrow_forward')); if (off) off.hidden = !has(); };
+    const off = q.type === 'text' ? null : h('button', { type: 'button', class: 'btn', id: 'pni-clear', onclick: () => { clearTimeout(timer); delete answers[q.id]; keep(); ask(i, one); } }, icon('close'), 'Quitar esta respuesta');
     label();
     show({
       title: area.title,
       body: h('div', { class: 'pni-one' }, h('div', { class: 'pni-top' }, progress(i),
-        h('p', { class: 't-small muted', id: 'pni-step' }, `Sección ${a + 1} de ${PNI.length} · Pregunta ${k + 1} de ${of}${onlyMissing ? ` · ${missing().length === 1 ? 'Falta 1' : `Faltan ${missing().length}`}` : ''}`)),
+        h('p', { class: 't-small muted', id: 'pni-step' }, h('span', { class: 'sr-only' }, `${area.title}. `), `Sección ${a + 1} de ${PNI.length} · Pregunta ${k + 1} de ${of}${onlyMissing && !one ? ` · ${missing().length === 1 ? 'Falta 1' : `Faltan ${missing().length}`}` : ''}`)),
         h('h3', { class: 'pni-ask', id: id + '-t', tabindex: '-1', 'aria-describedby': 'pni-step' }, q.q),
-        q.type === 'text' ? written(q, id, label) : chosen(q, id, i),
-        errorBox('pni-error'), laterBtn()),
+        q.type === 'text' ? written(q, id, label, i) : chosen(q, id, i, label),
+        errorBox('pni-error'), h('div', { class: 'row pni-out-row' }, laterBtn(), off)),
       foot: [backBtn(), main],
     }, `#${id}-t`);
   }
 
   /** Pressing an answer keeps it and goes on to the next question. */
-  function chosen(q, id, i) {
+  function chosen(q, id, i, label) {
     let picked = false;
-    const box = h('div', { class: 'pni-opts', role: 'group', 'aria-labelledby': id + '-t', id: id + '-q' },
+    const box = h('div', { class: 'pni-opts', role: 'group', 'aria-labelledby': id + '-t', 'aria-describedby': 'pni-how', id: id + '-q' },
+      h('span', { class: 'sr-only', id: 'pni-how' }, 'Elige una. Al pulsarla pasas a la siguiente pregunta.'),
       q.type === 'freq' ? h('p', { class: 'muted' }, '¿Con qué frecuencia?') : null,
       q.options.map(([v, text]) => h('button', { type: 'button', class: 'pni-opt', 'data-v': v, 'aria-pressed': String(answers[q.id] === v), onclick: (e) => {
         if (picked || Date.now() < quiet) return;
         picked = true;
         answers[q.id] = v; keep();
         for (const b of box.querySelectorAll('.pni-opt')) b.setAttribute('aria-pressed', String(b === e.currentTarget));
-        setTimeout(() => { if (box.isConnected) goOn(i); }, 260);   // long enough to see which one was pressed
+        label();
+        // Long enough to see which one was pressed; and it waits if leaving is being asked, or something is being saved.
+        timer = setTimeout(() => { picked = false; if (box.isConnected && api.el.querySelector('.guard').hidden && !api.el.classList.contains('is-saving')) goOn(i); }, 260);
       } }, h('span', { class: 'pni-dot', 'aria-hidden': 'true' }, icon('check')), h('span', null, text))));
     return box;
   }
 
-  function written(q, id, label) {
+  function written(q, id, label, i) {
     const w = q.when ? whenField(id + '-w', '¿Cuándo fue?', { start: 'none', birth: data.birth }) : null;
     const moved = () => { const v = answers[q.id] && w.value(); if (v) whens[q.id] = v; else delete whens[q.id]; keep(); };
-    const box = h('textarea', { id, maxlength: '1500', value: answers[q.id] || '', 'aria-labelledby': id + '-t', 'aria-describedby': q.hint ? id + '-hint' : null, oninput: () => {
+    const box = h('textarea', { id, maxlength: '1500', value: answers[q.id] === q.none ? '' : answers[q.id] || '', 'aria-labelledby': id + '-t', 'aria-describedby': q.hint ? id + '-hint' : null, oninput: () => {
       const t = box.value.trim();
       if (t) answers[q.id] = t; else delete answers[q.id];
+      none?.setAttribute('aria-pressed', 'false');
       if (w) { w.node.hidden = !t; w.watch(t); moved(); }
       keep(); label();
     } });
+    // Nothing to tell is an answer too: one tap, and it is not asked again.
+    const none = q.none ? h('button', { type: 'button', class: 'pni-opt', id: 'pni-none', 'aria-pressed': String(answers[q.id] === q.none), onclick: () => {
+      if (Date.now() < quiet) return;
+      box.value = ''; answers[q.id] = q.none; delete whens[q.id]; keep(); if (w) w.node.hidden = true;
+      none.setAttribute('aria-pressed', 'true'); label();
+      clearTimeout(timer); timer = setTimeout(() => { if (box.isConnected && answers[q.id] === q.none && api.el.querySelector('.guard').hidden && !api.el.classList.contains('is-saving')) goOn(i); }, 260);
+    } }, h('span', { class: 'pni-dot', 'aria-hidden': 'true' }, icon('check')), h('span', null, q.none)) : null;
     if (w) {
       if (whens[q.id]) w.set(whens[q.id]);
-      w.node.hidden = !answers[q.id];
+      w.node.hidden = !box.value.trim();
       w.node.addEventListener('input', moved); w.node.addEventListener('change', moved);
     }
-    return h('div', { class: 'stack', id: id + '-q' }, h('div', { class: 'field' }, q.hint ? h('span', { class: 'hint', id: id + '-hint' }, q.hint) : null, box), w ? w.node : null);
+    return h('div', { class: 'stack', id: id + '-q' }, h('div', { class: 'field' }, q.hint ? h('span', { class: 'hint', id: id + '-hint' }, q.hint) : null, box), w ? w.node : null, none);
   }
 
   /** The end: what is left unanswered, each a tap away, or that nothing is. */
@@ -177,18 +190,35 @@ export function openPni(pid) {
     const left = missing();
     here = { kind: 'review' };
     show({
-      title: 'Repaso final',
+      title: 'Repaso final', onBack: left.length ? goBack : null,
       body: h('div', { class: 'stack', style: 'gap:20px' }, progress(-1),
         h('h3', { class: 't-title', id: 'pni-rest', tabindex: '-1' }, left.length ? (left.length === 1 ? 'Queda 1 pregunta sin contestar' : `Quedan ${left.length} preguntas sin contestar`) : 'Has contestado todas las preguntas'),
         h('p', null, left.length ? 'Puedes contestarlas ahora o terminar así. Toca una para ir a ella.' : 'Pulsa «Terminar» para guardarlo.'),
         left.length ? PNI.map((area, a) => { const mine = left.filter((i) => all[i].a === a); return mine.length ? h('section', { class: 'stack tight' }, h('h4', { class: 't-label' }, area.title),
           h('ul', { class: 'pni-rest' }, mine.map((i) => h('li', null, h('button', { type: 'button', class: 'pni-opt', 'data-q': all[i].q.id, onclick: () => { onlyMissing = true; trail.push(here); ask(i); } }, h('span', null, all[i].q.q), icon('chevron_right')))))) : null; }) : null,
-        errorBox('pni-error'), pniCount(answers) && left.length ? laterBtn() : null),
+        errorBox('pni-error'),
+        pniCount(answers) ? h('div', { class: 'row pni-out-row' }, h('button', { type: 'button', class: 'btn', id: 'pni-mine', onclick: () => { trail.push(here); mine(); } }, icon('edit_note'), 'Ver o cambiar mis respuestas'), left.length ? laterBtn() : null) : null),
       foot: left.length ? [
         h('button', { type: 'button', class: 'btn', id: 'pni-end', onclick: (e) => { if (Date.now() >= quiet) save(true, e.currentTarget); } }, h('span', { class: 'lbl' }, 'Terminar así')),
-        h('button', { type: 'button', class: 'btn filled', id: 'pni-fill', onclick: () => { if (Date.now() < quiet) return; onlyMissing = true; trail.push(here); enter(left[0], true); } }, 'Contestarlas', icon('arrow_forward')),
+        h('button', { type: 'button', class: 'btn filled', id: 'pni-fill', onclick: () => { if (Date.now() < quiet) return; onlyMissing = true; trail.push(here); enter(left[0]); } }, 'Contestarlas', icon('arrow_forward')),
       ] : [backBtn(), h('button', { type: 'button', class: 'btn filled', id: 'pni-end', onclick: (e) => { if (Date.now() >= quiet) save(true, e.currentTarget); } }, icon('check'), h('span', { class: 'lbl' }, 'Terminar'))],
     }, '#pni-rest');
+  }
+
+  /** Everything answered so far, by section, each a tap away to change it. */
+  function mine(back = null) {
+    here = { kind: 'mine' };
+    show({
+      title: 'Mis respuestas', onBack: goBack,
+      body: h('div', { class: 'stack', style: 'gap:20px' },
+        h('p', { id: 'pni-mine-t', tabindex: '-1' }, 'Toca una respuesta para cambiarla.'),
+        PNI.map((area, a) => { const said = all.map((x, i) => i).filter((i) => all[i].a === a && Object.hasOwn(answers, all[i].q.id)); return said.length ? h('section', { class: 'stack tight' }, h('h3', { class: 't-label' }, area.title),
+          h('ul', { class: 'pni-rest' }, said.map((i) => h('li', null, h('button', { type: 'button', class: 'pni-opt', 'data-q': all[i].q.id, onclick: () => { trail.push({ kind: 'mine', i }); ask(i, true); } },
+            h('span', null, h('span', { class: 'pni-was' }, all[i].q.q), h('strong', null, answerText(all[i].q.id, answers[all[i].q.id]))), icon('chevron_right')))))) : null; }),
+        errorBox('pni-error')),
+      foot: [h('button', { type: 'button', class: 'btn filled', id: 'pni-mine-ok', onclick: goBack }, 'Volver')],
+    }, back == null ? '#pni-mine-t' : `[data-q="${all[back].q.id}"]`);
+    if (back != null) document.activeElement?.scrollIntoView({ block: 'center' });
   }
 
   // A date left half written is pointed out; everything else can stay blank.
@@ -213,13 +243,15 @@ export function openPni(pid) {
       snackbar('No has cambiado nada: sigue guardado como estaba.');
       return;
     }
+    clearTimeout(timer);
     showError('pni-error', '');
     setBusy(btn, true, 'Guardando…');
     try {
-      await actions.savePni(pid, { v: 1, complete, total, ...(again ? {} : { anew: true }), answers: { ...answers }, whens: { ...whens } });
+      // (anew: it holds everything that counts, so nothing from before is added to it, not even an answer taken off now)
+      await actions.savePni(pid, { v: 1, complete: complete || !missing().length, total, anew: true, answers: { ...answers }, whens: { ...whens } });
       saved = true;
       sess.del('pni.' + pid);
-      if (complete && later()) done(); else api.close();
+      if (complete && later()) { setBusy(btn, false); done(); } else api.close();
     } catch (e) { setBusy(btn, false); showError('pni-error', e?.copy || 'No se ha podido guardar.'); }
   }
 

@@ -595,6 +595,8 @@ dialog.dlg::backdrop { background: var(--scrim); animation: fade .25s; }
 .guard .btn { color: inherit; }
 .guard-wait { margin: 0; padding: 12px 24px; background: var(--surface-high, var(--surface)); font-weight: 700; }
 .guard .btn.tonal { background: var(--on-warn-container); color: var(--warn-container); }
+.guard .guard-save { background: var(--on-warn-container); color: var(--warn-container); }
+.guard .guard-save ~ .btn.tonal { background: transparent; color: inherit; border: 1px solid currentColor; }
 .dlg-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 12px 24px 20px; border-top: 1px solid var(--outline-variant); }
 @media (max-width: 599px), (max-height: 500px) {
   dialog.dlg, dialog.dlg.wide { width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; margin: 0; border-radius: 0; }
@@ -919,6 +921,20 @@ dialog.chat[open] { container: chat / size; overflow-y: auto; }
 .pni-rest .ms { color: var(--primary); }
 .pni-out { border-top: 1px solid var(--outline-variant); padding-top: 8px; }
 .pni-out .btn { margin-left: -12px; }
+.pni-out-row { border-top: 1px solid var(--outline-variant); padding-top: 8px; gap: 0 8px; margin-left: -12px; }
+.pni-out-row .pni-out { border: 0; padding: 0; }
+.pni-out-row .pni-out .btn { margin: 0; }
+.pni-was { display: block; font-size: .875rem; color: var(--on-surface-variant); }
+#pni-mine-t:focus { outline: none; }
+/* A small phone, or large text: the answers get the room. */
+@media (max-height: 640px) { .pni-one { gap: 12px; } .pni-one .pni-opts { gap: 8px; } .pni-one .pni-opt { min-height: 48px; padding-block: 6px; } .pni-ask { font-size: 1.375rem; } }
+.big-text .pni .dlg-foot { flex-wrap: nowrap; padding-block: 8px; }
+.big-text .pni .dlg-foot .btn { flex: 1 1 auto; padding-inline: 12px; }
+.big-text .pni #pni-back { flex: 0 0 auto; }
+.big-text .pni #pni-back .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.big-text .pni .dlg-head h2 { font-size: 1.125rem; }
+.big-text .pni .pni-ask { font-size: 1.25rem; }
+.big-text .pni #pni-step { font-size: .75rem; }
 .pni-new { display: grid; gap: 24px; }
 .pni-new-in { display: grid; justify-items: center; gap: 14px; text-align: center; padding: 32px 0 16px; }
 .pni-ico { display: grid; place-items: center; width: 88px; height: 88px; border-radius: 28px; background: var(--primary-container); color: var(--on-primary-container); }

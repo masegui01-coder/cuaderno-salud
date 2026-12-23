@@ -4,6 +4,7 @@
 // The rest of the app sees a small interface:
 //   decodeAudio(blob)            → { pcm: Float32Array at 16 kHz mono, secs }
 //   transcribe(pcm, { onStep })  → text (Spanish), or throws { code }      onStep({ phase: 'load' | 'run', done, total })
+//                                  (a stretch nobody could make out is GAP in the text, never invented words)
 //   sniff(bytes)                 → the audio type a file really is, by its first bytes
 // Tests put their own engine in window.__VOZ_ENGINE: { load(onLoad, signal), run(pcm, signal) }.
 
@@ -28,6 +29,7 @@ const SEEK = 8;                       // how far back from the end of a piece a 
 
 // What kind of audio a file is, by its first bytes: kept with the code that stores audio, and offered here too.
 import { sniff, sniffBlob } from './backend.js';
+import { loopOf, GAP } from './repite.js';
 export { sniff, sniffBlob };
 
 // ---------- Decoding to what Whisper hears: 16 kHz, one channel ----------
@@ -98,6 +100,16 @@ export async function decodeAudio(blob) {
   return { pcm, secs: pcm.length / RATE };
 }
 
+/** Several stretches recorded one after another, as one sound with a breath between them. Throws { code: 'format' }. */
+export async function joined(blobs) {
+  const parts = [];
+  for (const b of blobs) { const { pcm } = await decodeAudio(b); if (parts.length) parts.push(new Float32Array(RATE * 0.4)); parts.push(pcm); }
+  const pcm = new Float32Array(parts.reduce((n, x) => n + x.length, 0));
+  let at = 0;
+  for (const x of parts) { pcm.set(x, at); at += x.length; }
+  return { pcm, secs: pcm.length / RATE, blob: wavBlob(pcm) };
+}
+
 /** A WAV file from decoded sound: what any browser can play when it cannot play the original. */
 export function wavBlob(pcm, rate = RATE) {
   const v = new DataView(new ArrayBuffer(44 + pcm.length * 2));
@@ -110,9 +122,9 @@ export function wavBlob(pcm, rate = RATE) {
 
 // ---------- Long audio goes in pieces, cut where nobody is speaking ----------
 /** Where to cut `pcm` so that every piece is at most WINDOW seconds: at the quietest moment of the last seconds of each. */
-export function cuts(pcm, rate = RATE) {
+export function cuts(pcm, rate = RATE, window = WINDOW, back = SEEK) {
   const out = [0];
-  const win = WINDOW * rate, seek = SEEK * rate, frame = Math.floor(rate * 0.1);
+  const win = Math.floor(window * rate), seek = Math.floor(back * rate), frame = Math.floor(rate * 0.1);
   while (pcm.length - out[out.length - 1] > win) {
     const from = out[out.length - 1] + win - seek, to = out[out.length - 1] + win;
     let best = to, low = Infinity;
@@ -125,6 +137,35 @@ export function cuts(pcm, rate = RATE) {
   }
   out.push(pcm.length);
   return out;
+}
+
+// ---------- Silence is not given to Whisper: over nothing it makes words up ----------
+const loud = (pcm, a, b) => { let e = 0; for (let j = a; j < b; j++) e += pcm[j] * pcm[j]; return Math.sqrt(e / Math.max(1, b - a)); };
+/** The same sound with its long silences (over a second and a half) made short, or an empty one if nothing sounds at all. */
+export function pressed(pcm, rate = RATE) {
+  const f = Math.floor(rate * 0.03), n = Math.floor(pcm.length / f);
+  if (n < 10) return pcm;
+  const level = new Float32Array(n);
+  for (let i = 0; i < n; i++) level[i] = loud(pcm, i * f, (i + 1) * f);
+  const sorted = Float32Array.from(level).sort(), high = sorted[Math.floor(n * 0.98)], low = sorted[Math.floor(n * 0.1)];
+  if (high < 0.0006) return new Float32Array(0);
+  // Quiet is 36 dB under the loudest of the voice, or a little over the noise of the room (never near the voice itself).
+  const quiet = Math.max(high * 0.015, Math.min(low * 1.8, high * 0.1));
+  const margin = 10, long = 50, out = [];   // frames: 0.3 s on each side of what is said; 1.5 s
+  let from = 0, i = 0;
+  while (i < n) {
+    if (level[i] > quiet) { i++; continue; }
+    let j = i;
+    while (j < n && level[j] <= quiet) j++;
+    if (j - i >= long) { out.push(pcm.subarray(from * f, (i + margin) * f)); from = j - margin; }
+    i = j;
+  }
+  if (!out.length) return pcm;
+  out.push(pcm.subarray(from * f));
+  const all = new Float32Array(out.reduce((s, x) => s + x.length, 0));
+  let at = 0;
+  for (const x of out) { all.set(x, at); at += x.length; }
+  return all;
 }
 
 /** Whisper writes these when there is only noise or silence: they are not something the person said. */
@@ -179,7 +220,7 @@ function startWorker() {
       if (data.type === 'progress') { alive(); onLoad?.(data.done, data.total); }
       else if (data.type === 'ready') { clearTimeout(stall); if (endLoad === bad) endLoad = null; ready(); }
       else if (data.type === 'failed') bad({ code: codeOf(data.message), message: data.message });
-      else if (data.type === 'text') { calls.get(data.id)?.ok(data.text); calls.delete(data.id); }
+      else if (data.type === 'text') { calls.get(data.id)?.ok({ text: data.text, cut: data.cut }); calls.delete(data.id); }
       else if (data.type === 'error') { calls.get(data.id)?.bad({ code: codeOf(data.message) === 'memory' ? 'memory' : 'engine', message: data.message }); calls.delete(data.id); }
     };
     w.postMessage({ type: 'load', host: ENGINE.host, model: ENGINE.model, dtype: ENGINE.dtype, runtime: ENGINE.runtime, vendor: VENDOR });
@@ -214,7 +255,7 @@ export const engineKnown = () => { try { return localStorage.getItem(READY) === 
 
 /**
  * Turns decoded sound into Spanish text. Throws { code }: cancelled · download (the model could not be fetched) ·
- * memory · engine · empty (nothing intelligible was said).
+ * memory · engine · empty (nothing intelligible was said) · garbled (someone speaks, but most of it cannot be made out).
  */
 export async function transcribe(pcm, { onStep, signal } = {}) {
   const eng = engine();
@@ -225,23 +266,39 @@ export async function transcribe(pcm, { onStep, signal } = {}) {
   stopped.catch(() => {});
   const abort = () => { quit(); eng.stop?.(); };
   signal?.addEventListener('abort', abort);
+  // One piece. If what comes back goes round in circles (or never ended), it is not what was said: the piece is heard
+  // again in two halves, and a short one that still makes no sense is left as a gap for the person to fill in.
+  let lost = 0;   // seconds nobody could make out
+  const hear = async (piece, depth = 0) => {
+    const secs = piece.length / RATE;
+    const keep = secs > 7 && (!depth || secs > 10) ? piece.slice() : null;   // (the engine takes the sound away with it)
+    const out = await Promise.race([eng.run(piece, signal), stopped]);
+    gone();
+    const text = said(typeof out === 'string' ? out : out?.text);
+    // (one or two letters for several seconds of sound: that is what it writes over a noise)
+    if (!loopOf(text) && !out?.cut) return text && !(secs > 4 && text.replace(/[^\p{L}\p{N}]/gu, '').length < 3) ? [text] : [];
+    if (!keep) { lost += secs; return [GAP]; }
+    const half = cuts(keep, RATE, secs / 2 + 1.5, 3)[1];
+    return [...await hear(keep.slice(0, half), depth + 1), ...await hear(keep.slice(half), depth + 1)];
+  };
   try {
     gone();
     onStep?.({ phase: 'load', done: 0, total: 0 });
     await Promise.race([eng.load((done, total) => onStep?.({ phase: 'load', done, total }), signal), stopped]);
     gone();
     try { localStorage.setItem(READY, ENGINE.model); } catch { /* private mode */ }
+    pcm = pressed(pcm);
+    if (!pcm.length) throw { code: 'empty' };
     const at = cuts(pcm);
     const texts = [];
     for (let i = 0; i + 1 < at.length; i++) {
       onStep?.({ phase: 'run', done: i, total: at.length - 1 });
-      const text = await Promise.race([eng.run(pcm.slice(at[i], at[i + 1]), signal), stopped]);
-      gone();
-      if (said(text)) texts.push(said(text));
+      texts.push(...await hear(pcm.slice(at[i], at[i + 1])));
     }
     onStep?.({ phase: 'run', done: at.length - 1, total: at.length - 1 });
-    const all = tidy(texts.join(' '));
-    if (!all) throw { code: 'empty' };
+    const all = tidy(texts.filter((t, i) => t !== GAP || texts[i - 1] !== GAP).join(' '));
+    if (!all.replaceAll(GAP, '').trim()) throw { code: lost ? 'garbled' : 'empty' };
+    if (lost > pcm.length / RATE / 2) throw { code: 'garbled' };
     return all;
   } catch (e) {
     if (signal?.aborted) throw { code: 'cancelled' };

@@ -1,7 +1,28 @@
 // The speech model, off the page's own thread so nothing freezes while it listens. Started and told what to load by
 // voz.js; it only ever receives sound that is already decoded, and answers with text.
 
+import { loopOf } from './repite.js';
+
 let asr = null;
+
+/**
+ * Follows what is being written, and ends it as soon as it goes round in circles instead of filling the page with the
+ * same words. (Whisper's own `generate` ignores stopping criteria; it does pass a streamer on, and what that throws ends it.)
+ */
+const LOOP = new Error('loop');
+function watcher() {
+  const ids = [];
+  return {
+    text: '',
+    put(batch) {
+      for (const id of batch[0]) ids.push(id);
+      if (ids.length % 12) return;
+      this.text = asr.tokenizer.decode(ids, { skip_special_tokens: true });
+      if (loopOf(this.text)) throw LOOP;
+    },
+    end() {},
+  };
+}
 
 /** Fetches the runtime from this same site, telling how much has arrived (in real bytes, before any compression). */
 async function fetchRuntime(url, onBytes) {
@@ -55,8 +76,14 @@ onmessage = async ({ data }) => {
     try { await load(data); postMessage({ type: 'ready' }); } catch (e) { postMessage({ type: 'failed', message: String(e?.message || e) }); }
   } else if (data.type === 'run') {
     try {
-      const out = await asr(data.pcm, { language: data.language, task: 'transcribe', return_timestamps: false });
-      postMessage({ type: 'text', id: data.id, text: Array.isArray(out) ? out.map((x) => x.text).join(' ') : out.text });
+      // Nobody says more than some nine pieces of word a second: past that, it is no longer writing what it hears.
+      const most = Math.min(440, Math.round(30 + data.pcm.length / 16000 * 9)), watch = watcher();
+      let out;
+      try {
+        out = await asr(data.pcm, { language: data.language, task: 'transcribe', return_timestamps: false, max_new_tokens: most, streamer: watch });
+      } catch (e) { if (e !== LOOP) throw e; postMessage({ type: 'text', id: data.id, text: watch.text, cut: true }); return; }
+      const text = Array.isArray(out) ? out.map((x) => x.text).join(' ') : out.text;
+      postMessage({ type: 'text', id: data.id, text, cut: asr.tokenizer.encode(text).length >= most - 4 });
     } catch (e) { postMessage({ type: 'error', id: data.id, message: String(e?.message || e) }); }
   }
 };

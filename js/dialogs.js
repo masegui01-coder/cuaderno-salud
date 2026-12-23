@@ -21,7 +21,7 @@ let seq = 0;
  * Closing by Escape, the X or «Cancelar» first asks when something typed would be lost:
  * any filled control marked data-guard, or whatever `dirty()` reports.
  */
-export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty, onDiscard, guardText = '¿Descartar lo que has escrito?', keepText = 'Seguir escribiendo', dropText = 'Descartar', toTitle }) {
+export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty, onDiscard, guardText = '¿Descartar lo que has escrito?', keepText = 'Seguir escribiendo', dropText = 'Descartar', saveText, onSave, toTitle }) {
   const id = 'dlg-' + ++seq;
   const opener = toTitle ? null : focusKey(document.activeElement);   // (toTitle: what opened it is gone; its namesake now is another notebook's)
   // A message about something earlier would sit over the new dialog's content.
@@ -36,6 +36,7 @@ export function openDialog({ title, wide, onBack, build, key, pid = U.pid, dirty
   const guard = h('div', { class: 'guard', role: 'alert', hidden: true },
     h('strong', null, guardText),
     h('div', { class: 'row' },
+      saveText ? h('button', { type: 'button', class: 'btn filled small guard-save', onclick: (e) => onSave(e.currentTarget, guard) }, h('span', { class: 'lbl' }, saveText)) : '',
       h('button', { type: 'button', class: 'btn tonal small', onclick: () => { guard.hidden = true; (back?.isConnected ? back : body.querySelector('textarea, input, select'))?.focus(); } }, keepText),
       h('button', { type: 'button', class: 'btn small', onclick: () => { if (saving()) { guard.hidden = true; requestClose(); return; } onDiscard?.(); dlg.close(); } }, dropText)));
 
