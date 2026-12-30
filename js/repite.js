@@ -2,7 +2,7 @@
 // («por favor por favor por favor…»). This tells such a text apart from someone who repeats a word to stress it, or
 // reads a list of doses: it takes many repetitions in a row, more than anyone says.
 
-const plain = (w) => w.toLowerCase().normalize('NFD').replace(/[^a-z0-9ñ]/g, '');
+const plain = (w) => w.toLowerCase().normalize('NFD').replace(/[^\p{L}\p{N}]/gu, '');
 const ENOUGH = (size) => (size === 1 ? 12 : size <= 3 ? 7 : size <= 6 ? 6 : 4);
 
 /** Where a text goes round in circles: { from, to } in characters, or null. */
@@ -10,7 +10,7 @@ export function loopOf(text) {
   const t = String(text || ''), words = [];
   for (const m of t.matchAll(/\S+/g)) { const w = plain(m[0]); if (w) words.push({ w, from: m.index, to: m.index + m[0].length }); }
   // (the same with a number in it may be readings someone took down: it takes many more)
-  for (let at = 0; at < words.length; at++) for (let size = 1; size <= 14 && at + size * ENOUGH(size) <= words.length; size++) {
+  for (let at = 0; at < words.length; at++) for (let size = 1; size <= 30 && at + size * ENOUGH(size) <= words.length; size++) {
     let n = size;
     while (at + n < words.length && words[at + n].w === words[at + n - size].w) n++;
     if (n >= size * ENOUGH(size) && (n >= size * 20 || !words.slice(at, at + size).some((x) => /^\d+$/.test(x.w)))) return { from: words[at].from, to: words[at + n - 1].to };

@@ -230,7 +230,12 @@ function hear() {
     // Each transcript goes where its audio was told: an answer, the note of a document, or the entry's own text.
     const slotOf = (t) => e.audio.find((c) => c.id === t.clip)?.slot || 'text';
     // A machine that went round in circles wrote pages of the same words: that is read as a gap (what is stored stays).
-    const own = (t, slot) => (e.audio.some((c) => c.slot === slot && looped(c.auto)) ? calm(t) : t);
+    // Once all of them have been put into words again, the gap is filled: its mark goes too.
+    const own = (t, slot) => {
+      const bad = e.audio.filter((c) => c.slot === slot && looped(c.auto));
+      if (!bad.length || !looped(t)) return t;
+      return bad.every((c) => mine.has(c.id) && !mine.get(c.id).loop) ? calm(t).replaceAll(GAP, '').replace(/ {2,}/g, ' ').trim() : calm(t);
+    };
     const answer = (t) => { const s = slotOf(t); return s.startsWith('qa:') && e.qa.some((x) => x.id === s.slice(3)) ? s.slice(3) : ''; };
     const forNote = (t) => slotOf(t) === 'note' && e.kind === 'file';
     const doc = {

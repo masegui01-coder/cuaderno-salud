@@ -349,6 +349,7 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
   const kind = (r) => (r?.mimeType || type || '').split(';')[0];
   const dropMic = () => { clearTimeout(muteTimer); stream?.getTracks().forEach((t) => { t.onended = t.onmute = t.onunmute = null; t.stop(); }); stream = null; ctx?.close().catch(() => {}); ctx = null; meter = null; level = null; };
 
+  let going = 0;
   let turn = 0;   // each time the microphone is asked for: one that arrives late, for nobody, is let go at once
   async function openMic() {
     const mine = ++turn;
@@ -437,13 +438,17 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
   return {
     pause() { if (state === 'opening') { state = 'paused'; turn++; } if (state !== 'recording') return; state = 'paused'; if (chunks.length) onPiece?.(piece()); endTake(); },
     /** Goes on in a new stretch. The microphone is asked for again when the phone took it away. Throws { code }. */
+    get opening() { return state === 'opening'; },
     async resume() {
       if (state !== 'paused') return;
       state = 'opening';
+      const mine = ++going;   // (asked again meanwhile: only the last one counts)
       try {
         await closing;
+        if (mine !== going || state !== 'opening') return;
         const t = stream?.getAudioTracks()[0];
         if (!t || t.readyState !== 'live' || t.muted) { dropMic(); await openMic(); }
+        if (mine !== going) return;
         if (document.hidden) { state = 'paused'; dropMic(); onPause?.(secs); return; }   // the phone was locked meanwhile
         if (state !== 'opening') { dropMic(); return; }   // paused, finished or thrown away meanwhile
         startTake();
@@ -573,7 +578,6 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     if (!mine || p?.getAttribute('aria-disabled') === 'true') return;
     $('voz-left').hidden = true;
     p?.setAttribute('aria-disabled', 'true');
-    $('voz-state').lastChild.textContent = 'Abriendo el micrófono…';
     try { await mine.resume(); } catch (e) {
       if (rec !== mine || closed) return;
       $('voz-left-text').textContent = `${MIC_COPY[e?.code] || MIC_COPY.mic} Lo que ya habías dicho está a salvo: pulsa «Seguir» para probar otra vez o «Terminar» para usarlo.`;
@@ -581,7 +585,6 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     }
     $('voz-pause')?.removeAttribute('aria-disabled');
     toggled = Date.now();
-    if (rec === mine && $('voz-state')) $('voz-state').lastChild.textContent = mine.paused ? 'En pausa' : 'Grabando';
     if (rec === mine) paintPause();
   }
   function askDiscard() {
@@ -612,7 +615,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     const bars = $('voz-level').children;
     for (let i = 0; i < bars.length; i++) bars[i].style.setProperty('--v', String(levels[levels.length - bars.length + i] ?? 0));
     $('voz-state').classList.toggle('paused', paused);
-    $('voz-state').lastChild.textContent = paused ? 'En pausa' : 'Grabando';
+    $('voz-state').lastChild.textContent = rec?.opening ? 'Abriendo el micrófono…' : paused ? 'En pausa' : 'Grabando';
   }
   function paintPause(quiet = false) {
     const p = $('voz-pause');
@@ -791,7 +794,8 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
           if (e?.code === 'cancelled' || mine.signal.aborted) { stopped = true; break; }
           // One that cannot be done does not stop the others: it stays «sin transcribir», with its button.
           fails.push(e?.code || 'engine');
-          if (e?.code === 'garbled' && e.text) half = [half, e.text].filter(Boolean).join('\n');
+          // What was made out of it is not left behind: among several, it goes with the others, its gaps marked.
+          if (e?.code === 'garbled' && e.text) { if (many) { c.draft = e.text; if (!late && clipsOf(pid, key).includes(c)) put(group(pid, key), c); } else half = e.text; }
           // (but a model that cannot be had at all fails for every one of them: no point in going on)
           if (['download', 'offline', 'memory'].includes(e?.code)) break;
         }

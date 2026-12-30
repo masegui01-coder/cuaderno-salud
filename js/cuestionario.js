@@ -15,7 +15,7 @@ export function openPni(pid) {
   const data = ficha(pid)?.data || {};
   const age = ageFrom(data.birth);
   const total = pniTotal(data.sex, age);
-  const from = pniWhere(pniOf(pid), data.sex, age), { all, last } = from;
+  const past = pniOf(pid), from = pniWhere(past, data.sex, age), { all, last } = from;
   const kept = sess.get('pni.' + pid);
   const answers = {}, whens = {};
   const load = (x) => {
@@ -28,7 +28,9 @@ export function openPni(pid) {
   let began = load(again ? from : {});
   if (kept && (!from.open || again === (kept.again !== false))) load(kept);
   // What there was before beginning from nothing, saved or not: it can be brought back.
-  let before = !again ? kept?.before || (from.open ? { answers: from.answers, whens: from.whens, again: true } : null) : null;
+  // (also when it was begun again, left half way and saved: the longer one from before is still at hand; a finished one is not «half way»)
+  const longer = last && !last.pni.complete && past.slice(1).find((e) => !e.pni.complete && Date.parse(last.createdAt) - Date.parse(e.createdAt) < 31 * 864e5 && pniCount(e.pni.answers) > 2 * pniCount(from.answers));   // (one answer taken off is not beginning again)
+  let before = kept?.before || (!again && from.open ? { answers: from.answers, whens: from.whens, again: true } : longer ? { answers: longer.pni.answers, whens: longer.pni.whens, again: true } : null);
   let trail = [], here = null, saved = false, quiet = 0, shownAt = 0, timer = 0, sure = false;
   const missing = () => all.map((x, i) => i).filter((i) => !Object.hasOwn(answers, all[i].q.id));
   let onlyMissing = false;
@@ -78,7 +80,7 @@ export function openPni(pid) {
             if (!sure) { sure = true; e.currentTarget.replaceChildren(icon('refresh'), `Sí, dejar ${n === 1 ? 'esa respuesta' : `esas ${n} respuestas`} y empezar de cero`); return; }
             sure = false;
             // (nothing is written down until something is answered: closed now, all stays as it was)
-            if (!(pniCount(before?.answers || {}) >= n)) before = { answers: { ...answers }, whens: { ...whens }, again };
+            if (again || !(pniCount(before?.answers || {}) >= n)) before = { answers: { ...answers }, whens: { ...whens }, again };
             again = false; began = load({}); trail = []; onlyMissing = false; enter(0);
           } }, icon('refresh'), 'Empezar de cero')) : null,
         before ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'pni-back-to', onclick: () => {
@@ -86,7 +88,7 @@ export function openPni(pid) {
         } }, icon('history'), pniCount(before.answers) === 1 ? 'Volver a mi respuesta de antes' : `Volver a mis ${pniCount(before.answers)} respuestas de antes`)) : null),
       foot: [
         h('button', { type: 'button', class: 'btn', onclick: () => api.requestClose() }, 'Ahora no'),
-        h('button', { type: 'button', class: 'btn filled', id: 'pni-start', onclick: () => { trail = []; onlyMissing = n > 0; if (old) mine(); else if (left) enter(missing()[0]); else review(); } }, old ? 'Ver mis respuestas' : n ? 'Seguir' : 'Empezar', icon('arrow_forward')),
+        edited() ? keepBtn('pni-start') : h('button', { type: 'button', class: 'btn filled', id: 'pni-start', onclick: () => { trail = []; onlyMissing = n > 0; if (old) mine(); else if (left) enter(missing()[0]); else review(); } }, old ? 'Ver mis respuestas' : n ? 'Seguir' : 'Empezar', icon('arrow_forward')),
       ],
     };
   }
@@ -112,7 +114,10 @@ export function openPni(pid) {
     const mine = itemsFor(area, data.sex, age), done = mine.filter((q) => Object.hasOwn(answers, q.id)).length;
     return h('i', { class: k === all[i]?.a ? 'on' : '', style: `--p:${mine.length ? Math.round(done / mine.length * 100) : 0}%` });
   }));
-  const laterBtn = () => pniCount(answers) > 0 && h('div', { class: 'pni-out' }, h('button', { type: 'button', class: 'btn', id: 'pni-later', onclick: (e) => save(false, e.currentTarget) }, icon('schedule'), h('span', { class: 'lbl' }, 'Guardar y seguir otro día')));
+  // A finished one that is being corrected is saved at once: there is nothing left to go through.
+  function edited() { return !!last?.pni.complete && !missing().length && JSON.stringify([answers, whens]) !== began; }
+  function keepBtn(id) { return h('button', { type: 'button', class: 'btn filled', id, onclick: (e) => { if (Date.now() >= quiet) save(true, e.currentTarget); } }, icon('check'), h('span', { class: 'lbl' }, 'Guardar los cambios')); }
+  const laterBtn = () => pniCount(answers) > 0 && missing().length > 0 && h('div', { class: 'pni-out' }, h('button', { type: 'button', class: 'btn', id: 'pni-later', onclick: (e) => save(false, e.currentTarget) }, icon('schedule'), h('span', { class: 'lbl' }, 'Guardar y seguir otro día')));
   const backBtn = () => h('button', { type: 'button', class: 'btn', id: 'pni-back', onclick: goBack }, icon('arrow_back'), h('span', { class: 'lbl' }, 'Anterior'));
   function show(parts, focus) {
     clearTimeout(timer);
@@ -234,7 +239,7 @@ export function openPni(pid) {
           h('ul', { class: 'pni-rest' }, said.map((i) => h('li', null, h('button', { type: 'button', class: 'pni-opt', 'data-q': all[i].q.id, onclick: () => { trail.push({ kind: 'mine', i }); ask(i, true); } },
             h('span', null, h('span', { class: 'pni-was' }, all[i].q.q), h('strong', null, answerText(all[i].q.id, answers[all[i].q.id]))), icon('chevron_right')))))) : null; }),
         errorBox('pni-error')),
-      foot: [h('button', { type: 'button', class: 'btn filled', id: 'pni-mine-ok', onclick: goBack }, 'Volver')],
+      foot: [h('button', { type: 'button', class: edited() ? 'btn' : 'btn filled', id: 'pni-mine-ok', onclick: goBack }, 'Volver'), edited() ? keepBtn('pni-mine-save') : null],
     }, back == null ? '#pni-mine-t' : `[data-q="${all[back].q.id}"]`);
     if (back != null) document.activeElement?.scrollIntoView({ block: 'center' });
   }
@@ -268,7 +273,7 @@ export function openPni(pid) {
       // (anew: it holds everything that counts, so nothing from before is added to it, not even an answer taken off now)
       await actions.savePni(pid, { v: 1, complete: complete || !missing().length, total, anew: true, answers: { ...answers }, whens: { ...whens } });
       saved = true;
-      sess.del('pni.' + pid);
+      if (!complete && missing().length && before) sess.set('pni.' + pid, { answers: {}, whens: {}, again: false, before }); else sess.del('pni.' + pid);
       if (complete && later()) { setBusy(btn, false); done(); } else api.close();
     } catch (e) { setBusy(btn, false); showError('pni-error', e?.copy || 'No se ha podido guardar.'); }
   }
