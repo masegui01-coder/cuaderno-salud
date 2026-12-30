@@ -1,7 +1,7 @@
 // Data layer. Nothing here ever deletes: entries, aclaraciones, ficha versions, valoraciones
 // and suggested tests are only added, and a test's status keeps its own dated history.
 
-import { looped, calm } from './repite.js';
+import { looped, calm, GAP } from './repite.js';
 import { num, isDay, isWhen, isStamp } from './dom.js';
 import { readWhole, joinTexts } from './ficha.js';
 import { INTENSITY, DOC_TYPES, KINDS, TRIGGERS, URGENCY, FICHA_FIELDS, MEASURE_INPUTS, AXIS, EVIDENCE } from './model.js';
@@ -143,10 +143,12 @@ const clips = (v) => objs(v).filter((c) => BLOB_ID.test(c.id) && arr(c.parts).le
   .map((c) => ({ id: c.id, parts: c.parts.slice(0, 25), mime: txt(c.mime), secs: Number.isFinite(c.secs) && c.secs > 0 ? c.secs : 0, slot: txt(c.slot) || 'text', auto: txt(c.auto), typed: c.typed === true, src: c.src === 'file' ? 'file' : 'rec', at: stamp(c.at) }));
 // The parts of an audio are never pages: whatever a document says, they stay out of what Claude reads as images.
 const pages = (d) => { const sound = new Set(clips(d.audio).flatMap((c) => c.parts)); return objs(d.files).filter((f) => typeof f.id === 'string' && !sound.has(f.id)); };
+// (a machine that went round in circles wrote pages of the same words: they are read as a gap; what is stored stays)
+const unlooped = (data) => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, typeof v === 'string' ? calm(v) : v]));
 const SHAPE = {
   profiles: (d) => ({ ...d, fromDb: !!stamp(d._at), name: txt(d.name) || 'Sin nombre', hue: Number.isFinite(d.hue) ? ((Math.round(d.hue) % 360) + 360) % 360 : 250, createdAt: saved(d, 'createdAt'), by: txt(d._by) }),
   // `over`: the versions this one was written over (null in versions from before that was recorded); see ficha.js.
-  fichas: (d) => ({ ...d, fromDb: !!stamp(d._at), pid: txt(d.pid), savedAt: saved(d, 'savedAt'), by: txt(d._by), data: fichaData(d.data), audio: clips(d.audio), over: Array.isArray(d.over) ? txts(d.over).slice(0, 8) : null, merged: d.merged === true }),
+  fichas: (d) => ({ ...d, fromDb: !!stamp(d._at), pid: txt(d.pid), savedAt: saved(d, 'savedAt'), by: txt(d._by), data: unlooped(fichaData(d.data)), audio: clips(d.audio), over: Array.isArray(d.over) ? txts(d.over).slice(0, 8) : null, merged: d.merged === true }),
   entries: (d) => ({
     ...d, pid: txt(d.pid), kind: oneOf(d.kind, KINDS, 'note'), date: when(d.date), prec: oneOf(d.prec, PRECS, 'day'), onset: moment(d.onset), ended: d.ended === true, time: /^\d{2}:\d{2}$/.test(d.time) ? d.time : '', createdAt: saved(d, 'createdAt'), by: txt(d._by), fromDb: !!stamp(d._at), title: txt(d.title),
     text: txt(d.text), note: txt(d.note), since: txt(d.since), intensity: oneOf(d.intensity, INTENSITY), docType: oneOf(d.docType, DOC_TYPES, 'otro'), pdfText: txt(d.pdfText),
@@ -157,9 +159,9 @@ const SHAPE = {
     ...(d.kind === 'pni' ? { pni: pniData(d.pni) } : { pni: null }),
   }),
   // An aclaración; or, with `voice`, the text of an audio that was saved without it and transcribed afterwards.
-  addenda: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), entryId: txt(d.entryId), host: txt(d.host), pid: txt(d.pid), text: txt(d.text), at: saved(d, 'at'), by: txt(d._by), voice: d.voice === true, clip: txt(d.clip), auto: txt(d.auto), date: when(d.date), prec: oneOf(d.prec, PRECS, 'day') }),
-  analyses: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), pid: txt(d.pid), createdAt: saved(d, 'createdAt'), trigger: oneOf(d.trigger, TRIGGERS, 'manual'), question: txt(d.question), askedBy: txt(d.askedBy), requestIds: txts(d.requestIds), entryIds: Array.isArray(d.entryIds) ? txts(d.entryIds) : null, covers: stamp(d.covers), result: result(d.result) }),
-  requests: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), pid: txt(d.pid), question: txt(d.question).slice(0, 8000), fromClip: txt(d.fromClip), createdAt: saved(d, 'createdAt'), by: txt(d._by) }),
+  addenda: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), entryId: txt(d.entryId), host: txt(d.host), pid: txt(d.pid), text: calm(txt(d.text)), loop: looped(txt(d.text)), at: saved(d, 'at'), by: txt(d._by), voice: d.voice === true, clip: txt(d.clip), auto: txt(d.auto), date: when(d.date), prec: oneOf(d.prec, PRECS, 'day') }),
+  analyses: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), pid: txt(d.pid), createdAt: saved(d, 'createdAt'), trigger: oneOf(d.trigger, TRIGGERS, 'manual'), question: calm(txt(d.question)), loop: looped(txt(d.question)), askedBy: txt(d.askedBy), requestIds: txts(d.requestIds), entryIds: Array.isArray(d.entryIds) ? txts(d.entryIds) : null, covers: stamp(d.covers), result: result(d.result) }),
+  requests: (d) => ({ ...d, audio: clips(d.audio), fromDb: !!stamp(d._at), pid: txt(d.pid), question: calm(txt(d.question)).slice(0, 8000), loop: looped(txt(d.question)), fromClip: txt(d.fromClip), createdAt: saved(d, 'createdAt'), by: txt(d._by) }),
   tests: (d) => ({ ...d, fromDb: !!stamp(d._at), pid: txt(d.pid), name: txt(d.name), why: txt(d.why), who: txt(d.who), priority: oneOf(d.priority, LEVELS, 'media'), status: oneOf(d.status, STATUS, 'pendiente'), statusAt: stamp(d.statusAt), createdAt: saved(d, 'createdAt'), history: objs(d.history).map((x) => ({ status: oneOf(x.status, STATUS, 'pendiente'), at: stamp(x.at) })) }),
 };
 
@@ -186,6 +188,10 @@ const mute = (c) => !c.auto && !c.typed;
 // it can be put into words again. If the person had corrected it, there is nothing to do.
 const stuck = (e, c) => looped(c.auto) && looped(c.slot === 'note' ? e.note : c.slot.startsWith('qa:') ? e.qa.find((x) => x.id === c.slot.slice(3))?.a : e.text);
 const wordless = (e, c) => mute(c) || stuck(e, c) || (c.slot === 'text' && !e.text.trim() && !e.qa.length);
+// The same in a document that is not an entry (in the ficha, only while the version in force still has the gap).
+const wants = (doc, c) => mute(c) || (looped(c.auto) && (doc.loop || (c.slot.startsWith('f:') && String(fichaVersions(doc.pid)[0]?.data[c.slot.slice(2)] || '').includes(GAP))));
+// A transcript that is itself a loop waits for a better one, which takes its place.
+const firstGood = (a, b) => !!a.loop - !!b.loop || (a.at || '').localeCompare(b.at || '') || a.id.localeCompare(b.id);
 const heardMemo = new Map();      // entry id → { raw, key, doc }: the same object while nothing changes
 // The transcripts saved afterwards, by the document that holds their audio. One for each audio: the first that
 // was saved (two devices may have done it at once).
@@ -194,7 +200,7 @@ function said() {
   if (saidMemo.list === S.addenda) return saidMemo.map;
   const map = new Map();
   for (const a of S.addenda) if (a.voice && a.clip) { const k = a.host || a.entryId; if (!map.has(k)) map.set(k, []); map.get(k).push(a); }
-  for (const list of map.values()) list.sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.id.localeCompare(b.id));
+  for (const list of map.values()) list.sort(firstGood);
   saidMemo = { list: S.addenda, map };
   return map;
 }
@@ -203,7 +209,7 @@ let clipMemo = { list: null, map: null };
 function saidClip() {
   if (clipMemo.list === S.addenda) return clipMemo.map;
   const map = new Map();
-  for (const a of [...S.addenda].sort((x, y) => (x.at || '').localeCompare(y.at || '') || x.id.localeCompare(y.id))) if (a.voice && a.clip && !map.has(a.clip)) map.set(a.clip, a);
+  for (const a of [...S.addenda].sort(firstGood)) if (a.voice && a.clip && !map.has(a.clip)) map.set(a.clip, a);
   clipMemo = { list: S.addenda, map };
   return map;
 }
@@ -234,7 +240,7 @@ function hear() {
       qa: late.some(answer) ? e.qa.map((x) => ({ ...x, a: [x.a, ...late.filter((t) => answer(t) === x.id).map((t) => t.text)].join('\n') })) : e.qa,
       ...(!e.date && dated ? { date: dated.date, prec: dated.prec } : {}),
       audio: e.audio.map((c) => (mine.has(c.id) ? { ...c, auto: mine.get(c.id).auto || mine.get(c.id).text, late: mine.get(c.id).id } : c)),
-      voice: { pending: e.audio.filter((c) => wordless(e, c) && !mine.has(c.id)).map((c) => c.id), late: late.map((t) => ({ id: t.id, at: t.at, by: t.by })) },
+      voice: { pending: e.audio.filter((c) => wordless(e, c) && (!mine.has(c.id) || mine.get(c.id).loop)).map((c) => c.id), late: late.map((t) => ({ id: t.id, at: t.at, by: t.by })) },
     };
     heardMemo.set(e.id, { raw: e, key, doc });
     return doc;
@@ -251,11 +257,11 @@ export const seenIds = (e) => [e.id, ...(e.voice?.late || []).map((t) => t.id)];
 export function voiceOf(doc) {
   const audio = doc?.audio || [];
   if (!audio.length) return { pending: [], late: [] };
-  const mine = firstSaid(doc.id, audio, mute);
+  const mine = firstSaid(doc.id, audio, (c) => wants(doc, c));
   // The same audio may be kept by two documents (a question, and the valoración that answered it): put into words
   // under either, it is heard in both.
-  for (const c of audio) if (mute(c) && !mine.has(c.id)) { const t = saidClip().get(c.id); if (t) mine.set(c.id, t); }
-  return { pending: audio.filter((c) => mute(c) && !mine.has(c.id)), late: [...mine.values()] };
+  for (const c of audio) if (wants(doc, c) && (!mine.has(c.id) || mine.get(c.id).loop)) { const t = saidClip().get(c.id); if (t) mine.set(c.id, t); }
+  return { pending: audio.filter((c) => wants(doc, c) && (!mine.has(c.id) || mine.get(c.id).loop)), late: [...mine.values()] };
 }
 /**
  * Every audio of a person that nobody has put into words, wherever it is kept: [{ coll, doc, clip }].

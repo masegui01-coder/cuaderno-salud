@@ -3,17 +3,17 @@
 // reads a list of doses: it takes many repetitions in a row, more than anyone says.
 
 const plain = (w) => w.toLowerCase().normalize('NFD').replace(/[^a-z0-9ñ]/g, '');
-const ENOUGH = (size) => (size === 1 ? 9 : size <= 3 ? 7 : size <= 6 ? 6 : 4);
+const ENOUGH = (size) => (size === 1 ? 12 : size <= 3 ? 7 : size <= 6 ? 6 : 4);
 
 /** Where a text goes round in circles: { from, to } in characters, or null. */
 export function loopOf(text) {
   const t = String(text || ''), words = [];
   for (const m of t.matchAll(/\S+/g)) { const w = plain(m[0]); if (w) words.push({ w, from: m.index, to: m.index + m[0].length }); }
-  // (numbers one after another are readings someone took down, not a loop)
+  // (the same with a number in it may be readings someone took down: it takes many more)
   for (let at = 0; at < words.length; at++) for (let size = 1; size <= 14 && at + size * ENOUGH(size) <= words.length; size++) {
     let n = size;
     while (at + n < words.length && words[at + n].w === words[at + n - size].w) n++;
-    if (n >= size * ENOUGH(size) && !words.slice(at, at + size).every((x) => /^\d+$/.test(x.w))) return { from: words[at].from, to: words[at + n - 1].to };
+    if (n >= size * ENOUGH(size) && (n >= size * 20 || !words.slice(at, at + size).some((x) => /^\d+$/.test(x.w)))) return { from: words[at].from, to: words[at + n - 1].to };
   }
   // The same inside one word without spaces: «lalalalalala…».
   for (const x of words) if (x.w.length > 40 && /^(.{1,10}?)\1{11,}/.test(x.w)) return { from: x.from, to: x.to };

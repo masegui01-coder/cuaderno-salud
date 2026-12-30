@@ -921,7 +921,9 @@ dialog.chat[open] { container: chat / size; overflow-y: auto; }
 .pni-rest .ms { color: var(--primary); }
 .pni-out { border-top: 1px solid var(--outline-variant); padding-top: 8px; }
 .pni-out .btn { margin-left: -12px; }
-.pni-out-row { border-top: 1px solid var(--outline-variant); padding-top: 8px; gap: 0 8px; margin-left: -12px; }
+.pni-out-row { border-top: 1px solid var(--outline-variant); padding-top: 8px; gap: 0 8px; }
+.pni-out-row > :first-child { margin-left: -12px; }
+.pni-out-row:not(:has(button:not([hidden]))) { display: none; }
 .pni-out-row .pni-out { border: 0; padding: 0; }
 .pni-out-row .pni-out .btn { margin: 0; }
 .pni-was { display: block; font-size: .875rem; color: var(--on-surface-variant); }

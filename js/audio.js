@@ -337,11 +337,12 @@ const MIC = { audio: { echoCancellation: true, noiseSuppression: true, channelCo
  * Each stretch between two pauses is a recording of its own, whole and with its own start: pausing and going on inside
  * one file leaves it damaged on some phones (the voice slowed down or cut up), and nothing can be made out of it after.
  */
+const lasts = new WeakMap();
 async function record({ onTick, onEnd, onPause, onPiece }) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw { code: 'norec' };
   let stream = null, ctx = null, meter = null, level = null, rec = null;
   const type = REC_TYPES.find((t) => MediaRecorder.isTypeSupported?.(t));
-  const takes = [];            // the stretches already finished
+  const takes = [];            // the stretches already finished (how long each lasts, in `lasts`)
   let chunks = [], closing = Promise.resolve();
   let state = 'paused';        // recording · paused · opening (the microphone, to go on) · over
   let secs = 0, takeAt = 0, kept = 0, last = performance.now(), told = false, muteTimer = 0;
@@ -392,7 +393,7 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
         clearTimeout(late);
         if (mine.length) {
           const blob = new Blob(mine, { type: kind(r) });
-          takes.push(blob);
+          takes.push(blob); lasts.set(blob, to - at);
           if (!told) onPiece?.({ take: at, blob, secs: to - at });   // whole, with its last words, before saying it is safe
         }
         ok();
@@ -572,6 +573,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     if (!mine || p?.getAttribute('aria-disabled') === 'true') return;
     $('voz-left').hidden = true;
     p?.setAttribute('aria-disabled', 'true');
+    $('voz-state').lastChild.textContent = 'Abriendo el micrófono…';
     try { await mine.resume(); } catch (e) {
       if (rec !== mine || closed) return;
       $('voz-left-text').textContent = `${MIC_COPY[e?.code] || MIC_COPY.mic} Lo que ya habías dicho está a salvo: pulsa «Seguir» para probar otra vez o «Terminar» para usarlo.`;
@@ -579,6 +581,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     }
     $('voz-pause')?.removeAttribute('aria-disabled');
     toggled = Date.now();
+    if (rec === mine && $('voz-state')) $('voz-state').lastChild.textContent = mine.paused ? 'En pausa' : 'Grabando';
     if (rec === mine) paintPause();
   }
   function askDiscard() {
@@ -663,7 +666,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     const good = [];
     for (const blob of takes) {   // all of them, even past what fits: nothing said is left out
       const mime = await sniffBlob(blob);
-      if (mime) good.push({ id: newId(), blob, mime, secs: secs / takes.length, src: 'rec', auto: '', at: new Date(begun + good.length * 1000).toISOString(), parts: [] });
+      if (mime) good.push({ id: newId(), blob, mime, secs: lasts.get(blob) ?? secs / takes.length, src: 'rec', auto: '', at: new Date(begun + good.length * 1000).toISOString(), parts: [] });
     }
     if (closed) { if (thrown) dropPartial(); return; }
     if (!good.length) { choose('La grabación no ha salido en un formato que se pueda guardar. Prueba con otro navegador o sube un audio ya grabado.'); return; }

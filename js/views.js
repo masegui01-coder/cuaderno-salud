@@ -452,7 +452,8 @@ function pniState(pid) {
   const last = pniOf(pid)[0];
   if (!last) return 'Sin hacer. Unos 10 minutos';
   const { all, open, missing: n } = pniWhere(pniOf(pid), ficha(pid)?.data?.sex, ageFrom(ficha(pid)?.data?.birth));
-  return open && !last.pni.complete ? `A medias: ${all.length - n} de ${all.length}` : `Hecho el ${fmtDate(last.date)}${open && n ? `. ${n === 1 ? 'Falta 1 respuesta' : `Faltan ${n} respuestas`}` : ''}`;
+  const done = !last.pni.complete && pniOf(pid).find((e) => e.pni.complete);
+  return open && !last.pni.complete ? `A medias: ${all.length - n} de ${all.length}${done ? `. El anterior, del ${fmtDate(done.date)}` : ''}` : `Hecho el ${fmtDate(last.date)}${open && n ? `. ${n === 1 ? 'Falta 1 respuesta' : `Faltan ${n} respuestas`}` : ''}`;
 }
 
 // ---------- Resumen ----------

@@ -27,6 +27,8 @@ export function openPni(pid) {
   let again = from.open && !(kept?.again === false && Object.keys(kept.answers || {}).length);   // goes on from what was already saved (false: begun from nothing on purpose)
   let began = load(again ? from : {});
   if (kept && (!from.open || again === (kept.again !== false))) load(kept);
+  // What there was before beginning from nothing, saved or not: it can be brought back.
+  let before = !again ? kept?.before || (from.open ? { answers: from.answers, whens: from.whens, again: true } : null) : null;
   let trail = [], here = null, saved = false, quiet = 0, shownAt = 0, timer = 0, sure = false;
   const missing = () => all.map((x, i) => i).filter((i) => !Object.hasOwn(answers, all[i].q.id));
   let onlyMissing = false;
@@ -46,15 +48,17 @@ export function openPni(pid) {
     onDiscard: () => { saved = true; sess.del('pni.' + pid); },
   });
   api.el.classList.add('pni');
-  const keep = () => sess.set('pni.' + pid, { answers, whens, again });
+  const keep = () => sess.set('pni.' + pid, { answers, whens, again, ...(before ? { before } : {}) });
 
   function intro() {
     const n = pniCount(answers), left = missing().length;
+    const old = !left && last && JSON.stringify([answers, whens]) === began;   // a finished one, only being looked up
+    sure = false;
     return {
       title: 'Cuestionario PNI',
       body: h('div', { class: 'stack', style: 'gap:20px' },
         n ? h('div', { class: 'notice', id: 'pni-left' }, icon('history'), h('div', null,
-          left ? `Ya tienes ${plural(n, 'respuesta', 'respuestas')}${again && !kept && last ? ` (lo último, del ${fmtDate(last.date)})` : ''} y ${left === 1 ? 'falta 1 pregunta' : `faltan ${left} preguntas`}. Te preguntaré solo lo que falta.` : 'Ya has contestado todas las preguntas. Solo falta guardarlo.')) : null,
+          left ? `Ya tienes ${plural(n, 'respuesta', 'respuestas')}${again && !kept && last ? ` (lo último, del ${fmtDate(last.date)})` : ''} y ${left === 1 ? 'falta 1 pregunta' : `faltan ${left} preguntas`}. Te preguntaré solo lo que falta.` : old ? `Estas son tus respuestas del ${fmtDate(last.date)}. Cambia las que quieras.` : 'Ya has contestado todas las preguntas. Solo falta guardarlo.')) : null,
         errorBox('pni-error'),
         h('p', { class: 'prose' }, PNI_NOTE),
         h('ul', { class: 'bullets' },
@@ -64,20 +68,25 @@ export function openPni(pid) {
           h('li', null, icon('auto_awesome'), h('span', null, later() ? `Claude las valorará junto con tu historial ${laterText()}.` : 'Al terminar, Claude las valora junto con el historial.'))),
         age != null && age < PNI_ADULT ? h('div', { class: 'notice', id: 'pni-young' }, icon('info'), h('div', null, 'Este cuestionario está pensado para personas adultas. Con un niño o una niña, contesta solo lo que tenga sentido y salta lo demás.')) : null,
         last?.pni.complete && !n ? h('p', { class: 't-small muted' }, `La última vez lo completaste el ${fmtDate(last.date)}. Repetirlo sirve para ver qué ha cambiado.`) : null,
+        last && !n && !before ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'pni-old', onclick: () => {
+          again = true; began = load(last.pni); trail = []; mine();
+        } }, icon('edit_note'), 'Ver o cambiar esas respuestas')) : null,
         n ? h('div', { class: 'row' },
           h('button', { type: 'button', class: 'btn', id: 'pni-mine', onclick: () => { trail = []; mine(); } }, icon('edit_note'), 'Ver o cambiar mis respuestas'),
           h('button', { type: 'button', class: 'btn', id: 'pni-anew', onclick: (e) => {
             // It is asked first: these answers stop counting (what was saved stays in the history).
             if (!sure) { sure = true; e.currentTarget.replaceChildren(icon('refresh'), `Sí, dejar ${n === 1 ? 'esa respuesta' : `esas ${n} respuestas`} y empezar de cero`); return; }
             sure = false;
-            again = false; began = load({}); keep(); trail = []; onlyMissing = false; enter(0);
+            // (nothing is written down until something is answered: closed now, all stays as it was)
+            if (!(pniCount(before?.answers || {}) >= n)) before = { answers: { ...answers }, whens: { ...whens }, again };
+            again = false; began = load({}); trail = []; onlyMissing = false; enter(0);
           } }, icon('refresh'), 'Empezar de cero')) : null,
-        from.open && !again ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'pni-back-to', onclick: () => {
-          again = true; began = load(from); keep(); trail = []; api.set(intro()); api.el.querySelector('#pni-start')?.focus();
-        } }, icon('history'), pniCount(from.answers) === 1 ? 'Volver a mi respuesta de antes' : `Volver a mis ${pniCount(from.answers)} respuestas de antes`)) : null),
+        before ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'pni-back-to', onclick: () => {
+          again = before.again !== false; began = load(again ? (from.open ? from : last?.pni || {}) : {}); load(before); before = null; keep(); trail = []; api.set(intro()); api.el.querySelector('#pni-start')?.focus();
+        } }, icon('history'), pniCount(before.answers) === 1 ? 'Volver a mi respuesta de antes' : `Volver a mis ${pniCount(before.answers)} respuestas de antes`)) : null),
       foot: [
         h('button', { type: 'button', class: 'btn', onclick: () => api.requestClose() }, 'Ahora no'),
-        h('button', { type: 'button', class: 'btn filled', id: 'pni-start', onclick: () => { trail = []; onlyMissing = n > 0; if (left) enter(missing()[0]); else review(); } }, n ? 'Seguir' : 'Empezar', icon('arrow_forward')),
+        h('button', { type: 'button', class: 'btn filled', id: 'pni-start', onclick: () => { trail = []; onlyMissing = n > 0; if (old) mine(); else if (left) enter(missing()[0]); else review(); } }, old ? 'Ver mis respuestas' : n ? 'Seguir' : 'Empezar', icon('arrow_forward')),
       ],
     };
   }
@@ -247,7 +256,7 @@ export function openPni(pid) {
     if (isBusy(btn) || !whensOk()) return;
     if (!pniCount(answers)) { showError('pni-error', 'Aún no has contestado ninguna pregunta.'); return; }
     // Left for another day without touching anything: what was saved is still there, and a second copy would add nothing.
-    if (!complete && again && JSON.stringify([answers, whens]) === began) {
+    if ((!complete || !missing().length) && again && JSON.stringify([answers, whens]) === began) {
       saved = true; sess.del('pni.' + pid); api.close();
       snackbar('No has cambiado nada: sigue guardado como estaba.');
       return;

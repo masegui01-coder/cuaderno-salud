@@ -162,10 +162,13 @@ export function pressed(pcm, rate = RATE) {
   if (n < 10) return pcm;
   const level = new Float32Array(n);
   for (let i = 0; i < n; i++) level[i] = loud(pcm, i * f, (i + 1) * f);
-  const sorted = Float32Array.from(level).sort(), high = sorted[Math.floor(n * 0.98)], low = sorted[Math.floor(n * 0.1)];
-  if (high < 0.0006) return new Float32Array(0);
-  // Quiet is 36 dB under the loudest of the voice, or a little over the noise of the room (never near the voice itself).
-  const quiet = Math.max(high * 0.015, Math.min(low * 1.8, high * 0.1));
+  const sorted = Float32Array.from(level).sort(), low = sorted[Math.floor(n * 0.1)];
+  if (sorted[Math.max(0, n - 7)] < 0.0006) return new Float32Array(0);   // (not even a fifth of a second of anything)
+  // How loud the voice usually is: the middle of what stands out from the room, so that neither one word in a minute
+  // of quiet nor a bang next to someone who talks low is measured wrong.
+  const over = sorted.findIndex((x) => x > Math.max(0.0006, low * 3)), voice = sorted[over < 0 || n - over < 7 ? Math.floor(n * 0.98) : Math.floor((over + n) / 2)];
+  // Quiet is far under that voice, or a little over the noise of the room (never near the voice itself).
+  const quiet = Math.max(voice * 0.04, Math.min(low * 1.8, voice * 0.3));
   const margin = 10, long = 50, out = [];   // frames: 0.3 s on each side of what is said; 1.5 s
   let from = 0, i = 0;
   while (i < n) {
