@@ -927,8 +927,12 @@ dialog.chat[open] { container: chat / size; overflow-y: auto; }
 .pni-was { display: block; font-size: .875rem; color: var(--on-surface-variant); }
 #pni-mine-t:focus { outline: none; }
 /* A small phone, or large text: the answers get the room. */
+/* On its side: the answers in two columns, so that nearly all are in view. */
+@media (max-height: 500px) and (min-width: 560px) { .pni-one .pni-opts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pni-one .pni-opts > p { grid-column: 1 / -1; margin: 0; } .pni .dlg-head { padding-block: 6px; } .pni .dlg-foot { padding-block: 6px; } }
+@media (max-height: 640px) { .big-text .pni-bar { display: none; } }
 @media (max-height: 640px) { .pni-one { gap: 12px; } .pni-one .pni-opts { gap: 8px; } .pni-one .pni-opt { min-height: 48px; padding-block: 6px; } .pni-ask { font-size: 1.375rem; } }
 .big-text .pni .dlg-foot { flex-wrap: nowrap; padding-block: 8px; }
+.big-text .pni .dlg-foot:has(#pni-end) { flex-wrap: wrap; }
 .big-text .pni .dlg-foot .btn { flex: 1 1 auto; padding-inline: 12px; }
 .big-text .pni #pni-back { flex: 0 0 auto; }
 .big-text .pni #pni-back .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -942,7 +946,6 @@ dialog.chat[open] { container: chat / size; overflow-y: auto; }
 .pni-new h3 { display: grid; gap: 4px; }
 .pni-kick { color: var(--primary); font-weight: 700; font-size: 1.0625rem; }
 .pni-name { font: 700 2rem/1.15 var(--font-display); text-wrap: balance; }
-@media (max-height: 500px) and (min-width: 600px) { .pni-one .pni-opts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pni-one .pni-opts > p { grid-column: 1 / -1; } .pni-one { gap: 12px; } }
 @media (max-height: 560px) { .pni-new-in { padding: 8px 0; } .pni-ico { width: 56px; height: 56px; border-radius: 18px; } .pni-ico .ms { font-size: 30px; } }
 .pni-areas { display: grid; gap: 4px; }
 .pni-areas li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; min-height: 40px; }

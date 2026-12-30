@@ -1,40 +1,39 @@
 // A speech model that cannot make out what it hears sometimes writes the same few words over and over
-// («por favor por favor por favor…»). This tells such a text apart from someone who repeats a word to stress it.
+// («por favor por favor por favor…»). This tells such a text apart from someone who repeats a word to stress it, or
+// reads a list of doses: it takes many repetitions in a row, more than anyone says.
 
 const plain = (w) => w.toLowerCase().normalize('NFD').replace(/[^a-z0-9ñ]/g, '');
+const ENOUGH = (size) => (size === 1 ? 9 : size <= 3 ? 7 : size <= 6 ? 6 : 4);
 
-/** Where a text starts to go round in circles: { at, size, times } in words, or null. */
+/** Where a text goes round in circles: { from, to } in characters, or null. */
 export function loopOf(text) {
-  const words = String(text || '').split(/\s+/).map(plain).filter(Boolean);
-  // How many times in a row the same group of words has to come: a single word six times, a long phrase three.
-  const enough = (size) => (size === 1 ? 6 : size === 2 ? 5 : size === 3 ? 4 : 3);
-  for (let at = 0; at < words.length; at++) for (let size = 1; size <= 14 && at + size * enough(size) <= words.length; size++) {
+  const t = String(text || ''), words = [];
+  for (const m of t.matchAll(/\S+/g)) { const w = plain(m[0]); if (w) words.push({ w, from: m.index, to: m.index + m[0].length }); }
+  // (numbers one after another are readings someone took down, not a loop)
+  for (let at = 0; at < words.length; at++) for (let size = 1; size <= 14 && at + size * ENOUGH(size) <= words.length; size++) {
     let n = size;
-    while (at + n < words.length && words[at + n] === words[at + n - size]) n++;
-    const times = Math.floor(n / size);
-    if (times >= enough(size)) return { at, size, times };
+    while (at + n < words.length && words[at + n].w === words[at + n - size].w) n++;
+    if (n >= size * ENOUGH(size) && !words.slice(at, at + size).every((x) => /^\d+$/.test(x.w))) return { from: words[at].from, to: words[at + n - 1].to };
   }
-  // The same without spaces («jajajaja…», «aaaaaa»), or a long text made of very few different words.
-  if (/(.{1,12}?)\1{9,}/.test(String(text || '').toLowerCase().replace(/\s+/g, ''))) return { at: 0, size: 1, times: 10 };
-  if (words.length >= 40 && new Set(words).size / words.length < 0.18) return { at: 0, size: words.length, times: 1 };
+  // The same inside one word without spaces: «lalalalalala…».
+  for (const x of words) if (x.w.length > 40 && /^(.{1,10}?)\1{11,}/.test(x.w)) return { from: x.from, to: x.to };
   return null;
 }
 
 /** What stands in a text for a stretch that could not be made out. */
 export const GAP = '[no se entiende]';
-/** The text up to where it goes round in circles, and a mark there. */
-export function calm(text) {
-  const loop = looped(text) && loopOf(text);
-  if (!loop) return text;
-  let n = 0;
-  const before = text.split(/(\s+)/).filter((w) => !plain(w) || n++ < loop.at).join('').trim();
-  return [before, GAP].filter(Boolean).join(' ');
-}
 
 /** The same, only yes or no, remembered for the texts already looked at (they are asked about at every repaint). */
 const seen = new Map();
 export function looped(text) {
   if (!text || text.length < 24) return false;
-  if (!seen.has(text)) seen.set(text, !!loopOf(text));
+  if (!seen.has(text)) { if (seen.size > 500) seen.clear(); seen.set(text, !!loopOf(text)); }
   return seen.get(text);
+}
+
+/** The text with the words that go round in circles replaced by a mark; everything before and after stays. */
+export function calm(text) {
+  let t = text;
+  for (let i = 0; i < 6 && looped(t); i++) { const x = loopOf(t); t = t.slice(0, x.from) + GAP + t.slice(x.to); }
+  return t;
 }

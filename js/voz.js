@@ -107,7 +107,22 @@ export async function joined(blobs) {
   const pcm = new Float32Array(parts.reduce((n, x) => n + x.length, 0));
   let at = 0;
   for (const x of parts) { pcm.set(x, at); at += x.length; }
-  return { pcm, secs: pcm.length / RATE, blob: wavBlob(pcm) };
+  return { pcm, secs: pcm.length / RATE, blob: voiceBlob(pcm) };
+}
+
+/** The same in half the space (G.711 µ-law, eight bits a sample: how the telephone carries a voice), to be kept. */
+export function voiceBlob(pcm, rate = RATE) {
+  const n = pcm.length, v = new DataView(new ArrayBuffer(58 + n + (n % 2)));
+  const put = (at, s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); };
+  put(0, 'RIFF'); v.setUint32(4, v.byteLength - 8, true); put(8, 'WAVEfmt '); v.setUint32(16, 18, true); v.setUint16(20, 7, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); v.setUint16(36, 0, true);
+  put(38, 'fact'); v.setUint32(42, 4, true); v.setUint32(46, n, true); put(50, 'data'); v.setUint32(54, n, true);
+  for (let i = 0; i < n; i++) {
+    const x = Math.max(-1, Math.min(1, pcm[i])) * 32767, sign = x < 0 ? 0x80 : 0, m = Math.min(32635, Math.abs(x)) + 132 | 0;
+    const e = 24 - Math.clz32(m);
+    v.setUint8(58 + i, ~(sign | (e << 4) | ((m >> (e + 3)) & 15)) & 255);
+  }
+  return new Blob([v], { type: 'audio/wav' });
 }
 
 /** A WAV file from decoded sound: what any browser can play when it cannot play the original. */
@@ -275,8 +290,8 @@ export async function transcribe(pcm, { onStep, signal } = {}) {
     const out = await Promise.race([eng.run(piece, signal), stopped]);
     gone();
     const text = said(typeof out === 'string' ? out : out?.text);
-    // (one or two letters for several seconds of sound: that is what it writes over a noise)
-    if (!loopOf(text) && !out?.cut) return text && !(secs > 4 && text.replace(/[^\p{L}\p{N}]/gu, '').length < 3) ? [text] : [];
+    // (a loose letter or an «eh» for several seconds of sound: that is what it writes over a noise; «sí» and «no» are answers)
+    if (!loopOf(text) && !out?.cut) return text && !(secs > 4 && /^[^\p{L}\p{N}]*(?:\p{L}|eh|ah|oh|m+|h+m+)[^\p{L}\p{N}]*$/iu.test(text)) ? [text] : [];
     if (!keep) { lost += secs; return [GAP]; }
     const half = cuts(keep, RATE, secs / 2 + 1.5, 3)[1];
     return [...await hear(keep.slice(0, half), depth + 1), ...await hear(keep.slice(half), depth + 1)];
@@ -298,7 +313,8 @@ export async function transcribe(pcm, { onStep, signal } = {}) {
     onStep?.({ phase: 'run', done: at.length - 1, total: at.length - 1 });
     const all = tidy(texts.filter((t, i) => t !== GAP || texts[i - 1] !== GAP).join(' '));
     if (!all.replaceAll(GAP, '').trim()) throw { code: lost ? 'garbled' : 'empty' };
-    if (lost > pcm.length / RATE / 2) throw { code: 'garbled' };
+    // (three loose words beside a gap are not an account of anything)
+    if (lost > pcm.length / RATE / 2 || (lost > 4 && all.replaceAll(GAP, '').trim().split(/\s+/).length < 4)) throw { code: 'garbled', text: all };
     return all;
   } catch (e) {
     if (signal?.aborted) throw { code: 'cancelled' };

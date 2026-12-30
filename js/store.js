@@ -181,9 +181,11 @@ const KEEP = {
 const R = { entries: [], profiles: [] };      // entries as they are stored
 // An audio nobody has put into words: it has no text of its own, or the entry it is the text of was saved empty
 // (whatever the audio says about itself, an entry without a word still needs its transcription).
-// (nor has one whose text is the machine going round in circles, «por favor por favor…»: it can be put into words again)
-const mute = (c) => (!c.auto && !c.typed) || looped(c.auto);
-const wordless = (e, c) => mute(c) || (c.slot === 'text' && !e.text.trim() && !e.qa.length);
+const mute = (c) => !c.auto && !c.typed;
+// Nor has one for which the machine went round in circles («por favor por favor…») and whose text was saved like that:
+// it can be put into words again. If the person had corrected it, there is nothing to do.
+const stuck = (e, c) => looped(c.auto) && looped(c.slot === 'note' ? e.note : c.slot.startsWith('qa:') ? e.qa.find((x) => x.id === c.slot.slice(3))?.a : e.text);
+const wordless = (e, c) => mute(c) || stuck(e, c) || (c.slot === 'text' && !e.text.trim() && !e.qa.length);
 const heardMemo = new Map();      // entry id → { raw, key, doc }: the same object while nothing changes
 // The transcripts saved afterwards, by the document that holds their audio. One for each audio: the first that
 // was saved (two devices may have done it at once).

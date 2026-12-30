@@ -360,7 +360,7 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
     } catch { /* no meter: the recording goes on without it */ }
     for (const t of stream.getTracks()) {
       // The microphone taken away (a call comes in, it is unplugged): what was recorded until then is kept.
-      t.onended = () => end('cut');
+      t.onended = () => (state === 'recording' ? end('cut') : dropMic());   // (in a pause nothing is lost: «Seguir» asks for it again)
       // The phone keeps the microphone but sends nothing (another app has it): it pauses, instead of recording silence.
       t.onmute = () => { clearTimeout(muteTimer); muteTimer = setTimeout(() => { if (t.muted) interrupted(); }, 1500); };
       t.onunmute = () => clearTimeout(muteTimer);
@@ -378,11 +378,19 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
   }
   /** Ends the stretch under way and keeps it; what comes after waits for its last piece. */
   function endTake() {
-    const r = rec, mine = chunks;
+    const r = rec, mine = chunks, at = takeAt, to = secs;
     rec = null;
     if (!r) return;
     closing = closing.then(() => new Promise((ok) => {
-      const n = () => { clearTimeout(late); if (mine.length) takes.push(new Blob(mine, { type: kind(r) })); ok(); };
+      const n = () => {
+        clearTimeout(late);
+        if (mine.length) {
+          const blob = new Blob(mine, { type: kind(r) });
+          takes.push(blob);
+          if (!told) onPiece?.({ take: at, blob, secs: to - at });   // whole, with its last words, before saying it is safe
+        }
+        ok();
+      };
       const late = setTimeout(n, 3000);   // a browser that never says it has finished: what there is, is kept
       if (r.state === 'inactive') { n(); return; }
       r.onstop = n;
@@ -420,7 +428,7 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
     if (secs >= REC_MAX) end('max');
   }, 100);
   return {
-    pause() { if (state !== 'recording') return; state = 'paused'; if (chunks.length) onPiece?.(piece()); endTake(); },
+    pause() { if (state === 'opening') state = 'paused'; if (state !== 'recording') return; state = 'paused'; if (chunks.length) onPiece?.(piece()); endTake(); },
     /** Goes on in a new stretch. The microphone is asked for again when the phone took it away. Throws { code }. */
     async resume() {
       if (state !== 'paused') return;
@@ -429,7 +437,8 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
         await closing;
         const t = stream?.getAudioTracks()[0];
         if (!t || t.readyState !== 'live' || t.muted) { dropMic(); await openMic(); }
-        if (state !== 'opening') { dropMic(); return; }   // finished or thrown away meanwhile
+        if (document.hidden) { state = 'paused'; dropMic(); onPause?.(secs); return; }   // the phone was locked meanwhile
+        if (state !== 'opening') { dropMic(); return; }   // paused, finished or thrown away meanwhile
         startTake();
       } catch (e) { if (state === 'opening') state = 'paused'; throw e; }
     },
@@ -449,7 +458,7 @@ const FAIL_COPY = {
   memory: 'A este dispositivo le falta memoria para transcribir este audio. Cierra otras pestañas y vuelve a intentarlo, o hazlo desde otro dispositivo.',
   engine: 'No se ha podido transcribir en este dispositivo. Vuelve a intentarlo, o hazlo desde otro.',
   empty: 'No se ha entendido ninguna palabra en el audio. Escúchalo: si se oye bien, escribe tú lo que dice.',
-  garbled: 'En este audio casi todo se oye mal y no se ha podido pasar a texto. Escúchalo: si no se entiende, grábalo otra vez con el móvil cerca y sin ruido. Si se oye bien, escribe tú lo que dice.',
+  garbled: 'En este audio casi todo se oye mal y no se ha podido pasar a texto. Escúchalo: si no se entiende, grábalo otra vez con el móvil cerca y sin ruido. Si se oye bien, escribe tú lo que falta.',
   format: 'Este dispositivo no sabe abrir este audio, así que no puede transcribirlo. Se puede guardar tal cual y transcribirlo desde otro dispositivo.',
 };
 // The engine is fetched when it is first needed; without connection that is said as such.
@@ -467,6 +476,8 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   let given = late && first ? { ...first, auto: looped(first.auto) ? '' : first.auto } : first, clip = given, rec = null, ctl = null, closed = false, stage = '';
   let byHand = false;        // the review is the person writing what the audio says, not checking the machine
   let revKey = '';           // where the text under review is kept meanwhile
+  let thrown = false;        // the person said to throw it away
+  let joining = false;       // the stretches of a recording are being put together
   let batch = [];            // several audios picked at once: put into words one after another, checked together
   const sounds = new Map();  // audio → its decoded sound, kept only until it has been transcribed
   const partial = new Map();   // the pieces of a recording put aside while it is being made: start of the stretch → id
@@ -483,11 +494,11 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   const api = openDialog({
     title: late ? (owner ? 'Escribir lo que dice el audio' : 'Transcribir el audio') : 'Contarlo con un audio', key: 'voz',
     // A recording under way, or an audio not yet handed to the form, is something to lose.
-    dirty: () => !closed && (!!rec || (!!clip && clip !== given) || (stage === 'review' && !!$('voz-review')?.value.trim())),
+    dirty: () => !closed && (!!rec || joining || (!!clip && clip !== given) || (stage === 'review' && !!$('voz-review')?.value.trim())),
     guardText: late || given ? '¿Descartar el texto?' : '¿Descartar este audio?',
     // Thrown away before it was handed to the form: the audio goes too, and whatever of it had been put aside.
     // One that was already there stays.
-    onDiscard: () => { dropPartial(); if (revKey) drafts.clear(pid, revKey); if (!late) for (const c of todo()) if (c !== given) removeClip(pid, key, c.id); },
+    onDiscard: () => { thrown = true; dropPartial(); if (revKey) drafts.clear(pid, revKey); if (!late) for (const c of todo()) if (c !== given) removeClip(pid, key, c.id); },
     build: () => ({ body: [h('p', { class: 'muted t-small', id: 'voz-for' }, late ? 'El texto se guarda junto al audio, con la fecha de hoy.' : `Para: ${label}`), stageEl, status, picker, errorBox('voz-error')] }),
   });
   api.el.addEventListener('close', () => { closed = true; rec?.discard(); rec = null; ctl?.abort(); hush(); sleep(); });
@@ -527,6 +538,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     } catch (e) { if (!closed) choose(owner && e.code !== 'busy' ? MIC_COPY.owner : MIC_COPY[e.code] || MIC_COPY.mic); return; }
     if (closed) { handle.discard(); return; }
     rec = handle;
+    engine().catch(() => {});   // what puts the stretches together, ready before it is needed
     sleep(); awake = stayAwake();
     const time = h('div', { class: 'voice-time', id: 'voz-time', role: 'timer', 'aria-label': 'Tiempo grabado' }, '0:00');
     const state = h('div', { class: 'voice-state', id: 'voz-state' }, h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', null, 'Grabando'));
@@ -543,13 +555,14 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     foot(
       // More than a few seconds of someone talking is not thrown away by one tap next to «Pausar»: it is asked once.
       b('', 'voz-discard', 'delete', 'Descartar', () => { if (seconds >= 5) askDiscard(); else throwAway(); }),
-      b('tonal', 'voz-pause', 'pause', 'Pausar', () => { if (!rec) return; if (rec.paused) goOn(); else { rec.pause(); paintPause(); } }),
+      b('tonal', 'voz-pause', 'pause', 'Pausar', () => { if (!rec) return; if ($('voz-pause').getAttribute('aria-disabled') === 'true') return; if (rec.paused) goOn(); else { rec.pause(); paintPause(); } }),
       b('filled', 'voz-stop', 'stop', 'Terminar', () => rec?.stop()));
     paintPause(true);
   }
   /** «Seguir»: the button says so once the microphone is really on again. */
   async function goOn() {
     const mine = rec, p = $('voz-pause');
+    if (!mine || p?.getAttribute('aria-disabled') === 'true') return;
     $('voz-left').hidden = true;
     p?.setAttribute('aria-disabled', 'true');
     try { await mine.resume(); } catch (e) {
@@ -562,7 +575,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   }
   function askDiscard() {
     if (!rec) return;
-    const was = rec.paused;
+    const was = rec.paused && $('voz-pause')?.getAttribute('aria-disabled') !== 'true';
     rec.pause();
     $('voz-ask-text').textContent = `¿Descartar la grabación? Llevas ${clock(seconds)} y no se podrá recuperar.`;
     $('voz-ask').hidden = false; $('voz-left').hidden = true;
@@ -616,13 +629,15 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   async function recorded(...a) { try { await keepRecording(...a); } finally { ended?.(); ended = null; } }
   async function keepRecording(takes, secs, why) {
     rec = null; sleep();
-    if (closed) { dropPartial(); return; }
+    if (closed) { if (thrown) dropPartial(); return; }   // (closed from outside: what was put aside waits in the form)
     let blob = takes[0] || new Blob([]), sound = null;
     if (takes.length > 1) {
       show('opening', h('div', { class: 'voice-wait', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), h('p', null, 'Preparando la grabación…')));
       foot();
-      try { const j = await (await engine()).joined(takes); blob = j.blob; sound = j.pcm; } catch { await keepTakes(takes, secs, why); return; }
-      if (closed) { dropPartial(); return; }
+      joining = true;
+      try { const j = await (await engine()).joined(takes); blob = j.blob; sound = j.pcm; } catch { if (!closed) await keepTakes(takes, secs, why); return; } finally { joining = false; }
+      if (closed) { if (thrown) dropPartial(); return; }
+      api.el.querySelector('.guard').hidden = true;   // (asked while it was being prepared: now there is something to decide about)
     }
     if (secs < 1 || !blob.size) { dropPartial(); choose('No se ha grabado nada. Mantén la grabación al menos un segundo.'); return; }
     const mime = await sniffBlob(blob);
@@ -638,14 +653,14 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   /** The stretches could not be put together here: each stays as an audio of its own, one after another. */
   async function keepTakes(takes, secs, why) {
     const good = [];
-    for (const blob of takes.slice(0, Math.max(1, MAX_CLIPS - clipsOf(pid, key).length))) {
+    for (const blob of takes) {   // all of them, even past what fits: nothing said is left out
       const mime = await sniffBlob(blob);
       if (mime) good.push({ id: newId(), blob, mime, secs: secs / takes.length, src: 'rec', auto: '', at: new Date().toISOString(), parts: [] });
     }
-    if (closed) { dropPartial(); return; }
+    if (closed) { if (thrown) dropPartial(); return; }
     if (!good.length) { choose('La grabación no ha salido en un formato que se pueda guardar. Prueba con otro navegador o sube un audio ya grabado.'); return; }
     if (!late) for (const c of good) addClip(pid, key, c);
-    if (good.length === takes.length) dropPartial();
+    dropPartial();
     batch = good; clip = good[0];
     ready(`La grabación se ha guardado en ${good.length} audios, uno por cada vez que seguiste.${why === 'cut' ? ' Se interrumpió antes de terminar.' : ''}`);
   }
@@ -734,6 +749,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     const many = list.length > 1;
     const fails = [];
     let stopped = false;
+    half = '';
     try {
       const v = await engine();
       const MB = 1e6;   // the megabytes a phone plan counts
@@ -764,6 +780,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
           if (e?.code === 'cancelled' || mine.signal.aborted) { stopped = true; break; }
           // One that cannot be done does not stop the others: it stays «sin transcribir», with its button.
           fails.push(e?.code || 'engine');
+          if (e?.code === 'garbled' && e.text) half = [half, e.text].filter(Boolean).join('\n');
           // (but a model that cannot be had at all fails for every one of them: no point in going on)
           if (['download', 'offline', 'memory'].includes(e?.code)) break;
         }
@@ -771,11 +788,12 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     } catch (e) { if (closed) return; fails.push(e?.code || 'engine'); } finally { if (ctl === mine) ctl = null; sleep(); }
     if (closed) return;
     const done$ = todo().filter((c) => c.draft);
-    if (!done$.length) { failed(stopped ? 'stopped' : fails[0] || 'engine'); return; }
+    if (!done$.length) { failed(stopped ? 'stopped' : fails[0] || 'engine', message); return; }
     const left$ = todo().filter((c) => !c.draft && !c.auto && !c.typed).length;
     const about = !many ? '' : left$ ? `${done$.length} de ${todo().length} audios pasados a texto. ${left$ === 1 ? 'El otro queda' : `Los otros ${left$} quedan`} en la lista como «Sin transcribir», con su botón: ${stopped ? 'paraste antes de llegar' : 'no se ha podido ahora'}.` : `Los ${done$.length} audios están pasados a texto, uno detrás de otro. Revísalo todo junto.`;
     review(done$.map((c) => c.draft).join('\n'), [message, about].filter(Boolean).join(' '));
   }
+  let half = '';   // what was made out of an audio that mostly was not
   function failed(code, message = '') {
     const stopped = code === 'stopped', here = code === 'here';
     stage = 'fail';
@@ -789,7 +807,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     foot(
       loose && !late ? b('', 'voz-keep', 'history', 'Guardarlo en el historial', keepLoose) : null,
       !loose && !late ? keepAsIs() : null,
-      b(noRetry ? 'filled' : 'tonal', 'voz-hand', 'edit_note', 'Escribirlo a mano', () => review('')),
+      code === 'garbled' && half ? b('tonal', 'voz-half', 'edit_note', 'Ver lo que se ha entendido', () => { clip.draft = half; review(half); }) : b(noRetry ? 'filled' : 'tonal', 'voz-hand', 'edit_note', 'Escribirlo a mano', () => review('')),
       noRetry ? null : b('filled', 'voz-retry', 'refresh', 'Reintentar', () => transcribe()));
     tell(stopped ? 'Transcripción parada.' : here ? 'Escucha el audio y escribe lo que dice.' : 'No se ha podido transcribir.');
     focus(noRetry ? '#voz-hand' : '#voz-retry');

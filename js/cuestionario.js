@@ -24,9 +24,9 @@ export function openPni(pid) {
     for (const [k, v] of Object.entries(x.whens || {})) { const m = moment(v); if (m && answers[k]) whens[k] = m; }
     return JSON.stringify([answers, whens]);
   };
-  let again = from.open && kept?.again !== false;   // goes on from what was already saved (false: begun from nothing on purpose)
+  let again = from.open && !(kept?.again === false && Object.keys(kept.answers || {}).length);   // goes on from what was already saved (false: begun from nothing on purpose)
   let began = load(again ? from : {});
-  if (kept) load(kept);
+  if (kept && (!from.open || again === (kept.again !== false))) load(kept);
   let trail = [], here = null, saved = false, quiet = 0, shownAt = 0, timer = 0, sure = false;
   const missing = () => all.map((x, i) => i).filter((i) => !Object.hasOwn(answers, all[i].q.id));
   let onlyMissing = false;
@@ -39,7 +39,8 @@ export function openPni(pid) {
       await save(false, btn);
       if (saved) return;
       guard.hidden = true;   // it could not be saved: the reason is on the page behind
-      api.el.querySelector('.dlg-foot .btn.filled, .dlg-foot .btn')?.focus();
+      const why = api.el.querySelector('#pni-error');
+      why?.setAttribute('tabindex', '-1'); why?.focus();
     },
     keepText: 'Volver', dropText: 'Salir sin guardar',
     onDiscard: () => { saved = true; sess.del('pni.' + pid); },
@@ -66,10 +67,14 @@ export function openPni(pid) {
         n ? h('div', { class: 'row' },
           h('button', { type: 'button', class: 'btn', id: 'pni-mine', onclick: () => { trail = []; mine(); } }, icon('edit_note'), 'Ver o cambiar mis respuestas'),
           h('button', { type: 'button', class: 'btn', id: 'pni-anew', onclick: (e) => {
-            // Something answered today and not saved would go: that is asked first. What was saved stays in the history.
-            if (!sure && JSON.stringify([answers, whens]) !== began) { sure = true; e.currentTarget.replaceChildren(icon('refresh'), 'Sí, quitar lo de hoy y empezar de cero'); return; }
+            // It is asked first: these answers stop counting (what was saved stays in the history).
+            if (!sure) { sure = true; e.currentTarget.replaceChildren(icon('refresh'), `Sí, dejar ${n === 1 ? 'esa respuesta' : `esas ${n} respuestas`} y empezar de cero`); return; }
+            sure = false;
             again = false; began = load({}); keep(); trail = []; onlyMissing = false; enter(0);
-          } }, icon('refresh'), 'Empezar de cero')) : null),
+          } }, icon('refresh'), 'Empezar de cero')) : null,
+        from.open && !again ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'pni-back-to', onclick: () => {
+          again = true; began = load(from); keep(); trail = []; api.set(intro()); api.el.querySelector('#pni-start')?.focus();
+        } }, icon('history'), pniCount(from.answers) === 1 ? 'Volver a mi respuesta de antes' : `Volver a mis ${pniCount(from.answers)} respuestas de antes`)) : null),
       foot: [
         h('button', { type: 'button', class: 'btn', onclick: () => api.requestClose() }, 'Ahora no'),
         h('button', { type: 'button', class: 'btn filled', id: 'pni-start', onclick: () => { trail = []; onlyMissing = n > 0; if (left) enter(missing()[0]); else review(); } }, n ? 'Seguir' : 'Empezar', icon('arrow_forward')),
@@ -134,7 +139,7 @@ export function openPni(pid) {
     show({
       title: area.title,
       body: h('div', { class: 'pni-one' }, h('div', { class: 'pni-top' }, progress(i),
-        h('p', { class: 't-small muted', id: 'pni-step' }, h('span', { class: 'sr-only' }, `${area.title}. `), `Sección ${a + 1} de ${PNI.length} · Pregunta ${k + 1} de ${of}${onlyMissing && !one ? ` · ${missing().length === 1 ? 'Falta 1' : `Faltan ${missing().length}`}` : ''}`)),
+        h('p', { class: 't-small muted', id: 'pni-step' }, h('span', { class: 'sr-only' }, `${area.title}. `), `Sección ${a + 1} de ${PNI.length} · Pregunta ${k + 1} de ${of}${one || !missing().length ? '' : ` · ${missing().length === 1 ? 'Falta 1' : `Faltan ${missing().length}`}`}`)),
         h('h3', { class: 'pni-ask', id: id + '-t', tabindex: '-1', 'aria-describedby': 'pni-step' }, q.q),
         q.type === 'text' ? written(q, id, label, i) : chosen(q, id, i, label),
         errorBox('pni-error'), h('div', { class: 'row pni-out-row' }, laterBtn(), off)),
@@ -166,13 +171,15 @@ export function openPni(pid) {
     const box = h('textarea', { id, maxlength: '1500', value: answers[q.id] === q.none ? '' : answers[q.id] || '', 'aria-labelledby': id + '-t', 'aria-describedby': q.hint ? id + '-hint' : null, oninput: () => {
       const t = box.value.trim();
       if (t) answers[q.id] = t; else delete answers[q.id];
-      none?.setAttribute('aria-pressed', 'false');
+      if (none) { none.setAttribute('aria-pressed', 'false'); delete none.dataset.sure; none.lastChild.textContent = q.none; }
       if (w) { w.node.hidden = !t; w.watch(t); moved(); }
       keep(); label();
     } });
     // Nothing to tell is an answer too: one tap, and it is not asked again.
     const none = q.none ? h('button', { type: 'button', class: 'pni-opt', id: 'pni-none', 'aria-pressed': String(answers[q.id] === q.none), onclick: () => {
       if (Date.now() < quiet) return;
+      // What was written is not wiped by one tap next to it.
+      if (box.value.trim() && !none.dataset.sure) { none.dataset.sure = '1'; none.lastChild.textContent = `Borrar lo escrito y poner «${q.none}»`; return; }
       box.value = ''; answers[q.id] = q.none; delete whens[q.id]; keep(); if (w) w.node.hidden = true;
       none.setAttribute('aria-pressed', 'true'); label();
       clearTimeout(timer); timer = setTimeout(() => { if (box.isConnected && answers[q.id] === q.none && api.el.querySelector('.guard').hidden && !api.el.classList.contains('is-saving')) goOn(i); }, 260);
