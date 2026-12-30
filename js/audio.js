@@ -65,6 +65,7 @@ let restored;
 export function restoreClips() {
   restored ||= stashRun('readonly', (s) => s.getAll()).then((rows) => {
     const who = account();
+    rows?.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));   // in the order they were told, not that of their ids
     for (const r of rows || []) {
       // Nothing that waits is ever thrown away for being old: only a row that holds no sound at all.
       if (!(r.blob instanceof Blob) || !r.blob.size || !r.g) { if (r.k) stashRun('readwrite', (s) => s.delete(r.k)); continue; }
@@ -347,8 +348,13 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
   const kind = (r) => (r?.mimeType || type || '').split(';')[0];
   const dropMic = () => { clearTimeout(muteTimer); stream?.getTracks().forEach((t) => { t.onended = t.onmute = t.onunmute = null; t.stop(); }); stream = null; ctx?.close().catch(() => {}); ctx = null; meter = null; level = null; };
 
+  let turn = 0;   // each time the microphone is asked for: one that arrives late, for nobody, is let go at once
   async function openMic() {
-    try { stream = await navigator.mediaDevices.getUserMedia(MIC); } catch (e) { throw { code: micCode(e) }; }
+    const mine = ++turn;
+    let got;
+    try { got = await navigator.mediaDevices.getUserMedia(MIC); } catch (e) { throw { code: micCode(e) }; }
+    if (mine !== turn) { got.getTracks().forEach((t) => t.stop()); throw { code: 'late' }; }
+    stream = got;
     // The level shown while recording: it tells the person the microphone is really hearing them.
     try {
       const c = ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -408,7 +414,7 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
   const free = () => { clearInterval(timer); dropMic(); document.removeEventListener('visibilitychange', hidden); };
   function end(why) {
     if (state === 'over') return;
-    state = 'over';
+    state = 'over'; turn++;
     endTake();
     closing.then(() => { free(); if (!told) { told = true; onEnd(takes, secs, why); } });
   }
@@ -428,7 +434,7 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
     if (secs >= REC_MAX) end('max');
   }, 100);
   return {
-    pause() { if (state === 'opening') state = 'paused'; if (state !== 'recording') return; state = 'paused'; if (chunks.length) onPiece?.(piece()); endTake(); },
+    pause() { if (state === 'opening') { state = 'paused'; turn++; } if (state !== 'recording') return; state = 'paused'; if (chunks.length) onPiece?.(piece()); endTake(); },
     /** Goes on in a new stretch. The microphone is asked for again when the phone took it away. Throws { code }. */
     async resume() {
       if (state !== 'paused') return;
@@ -440,12 +446,12 @@ async function record({ onTick, onEnd, onPause, onPiece }) {
         if (document.hidden) { state = 'paused'; dropMic(); onPause?.(secs); return; }   // the phone was locked meanwhile
         if (state !== 'opening') { dropMic(); return; }   // paused, finished or thrown away meanwhile
         startTake();
-      } catch (e) { if (state === 'opening') state = 'paused'; throw e; }
+      } catch (e) { if (e?.code === 'late') return; if (state === 'opening') state = 'paused'; throw e; }
     },
     get paused() { return state === 'paused'; },
     stop: () => end('stop'),
     // Thrown away: nothing of it is kept anywhere.
-    discard: () => { told = true; state = 'over'; endTake(); free(); },
+    discard: () => { told = true; state = 'over'; turn++; endTake(); free(); },
   };
 }
 
@@ -476,6 +482,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   let given = late && first ? { ...first, auto: looped(first.auto) ? '' : first.auto } : first, clip = given, rec = null, ctl = null, closed = false, stage = '';
   let byHand = false;        // the review is the person writing what the audio says, not checking the machine
   let revKey = '';           // where the text under review is kept meanwhile
+  let begun = 0, toggled = 0;   // when this recording started; when it last went on after a pause
   let thrown = false;        // the person said to throw it away
   let joining = false;       // the stretches of a recording are being put together
   let batch = [];            // several audios picked at once: put into words one after another, checked together
@@ -537,7 +544,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
       handle = await record({ onTick: tick, onEnd: recorded, onPause: left, onPiece: keepPiece });
     } catch (e) { if (!closed) choose(owner && e.code !== 'busy' ? MIC_COPY.owner : MIC_COPY[e.code] || MIC_COPY.mic); return; }
     if (closed) { handle.discard(); return; }
-    rec = handle;
+    rec = handle; begun = Date.now(); hush$ = 0; toggled = 0;
     engine().catch(() => {});   // what puts the stretches together, ready before it is needed
     sleep(); awake = stayAwake();
     const time = h('div', { class: 'voice-time', id: 'voz-time', role: 'timer', 'aria-label': 'Tiempo grabado' }, '0:00');
@@ -555,7 +562,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     foot(
       // More than a few seconds of someone talking is not thrown away by one tap next to «Pausar»: it is asked once.
       b('', 'voz-discard', 'delete', 'Descartar', () => { if (seconds >= 5) askDiscard(); else throwAway(); }),
-      b('tonal', 'voz-pause', 'pause', 'Pausar', () => { if (!rec) return; if ($('voz-pause').getAttribute('aria-disabled') === 'true') return; if (rec.paused) goOn(); else { rec.pause(); paintPause(); } }),
+      b('tonal', 'voz-pause', 'pause', 'Pausar', () => { if (!rec) return; if ($('voz-pause').getAttribute('aria-disabled') === 'true') return; if (rec.paused) goOn(); else if (Date.now() - toggled > 400) { rec.pause(); paintPause(); } }),   // (a double tap on «Seguir» does not pause it again)
       b('filled', 'voz-stop', 'stop', 'Terminar', () => rec?.stop()));
     paintPause(true);
   }
@@ -571,6 +578,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
       $('voz-left').hidden = false;
     }
     $('voz-pause')?.removeAttribute('aria-disabled');
+    toggled = Date.now();
     if (rec === mine) paintPause();
   }
   function askDiscard() {
@@ -594,8 +602,8 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     t.textContent = clock(secs);
     const left = REC_MAX - secs, max = $('voz-max');
     hush$ = paused || level == null || level > 0.03 ? 0 : hush$ + 1;
-    const line = left <= 30 ? `Quedan ${Math.ceil(left)} segundos.` : hush$ >= 60 ? 'No se oye nada. Acerca el móvil y habla más alto.' : `Se para sola a los ${REC_MAX / 60} minutos.`;
-    if (max.textContent !== line) { max.textContent = line; max.classList.toggle('err-text', left <= 30 || hush$ >= 60); if (hush$ >= 60 && left > 30) tell(line); }
+    const line = left <= 30 ? `Quedan ${Math.ceil(left)} segundos.` : hush$ >= 120 ? 'No se oye nada. Acerca el móvil y habla más alto.' : `Se para sola a los ${REC_MAX / 60} minutos.`;
+    if (max.textContent !== line) { max.textContent = line; max.classList.toggle('err-text', left <= 30 || hush$ >= 120); }   // (not said aloud: the recording would hear it)
     levels.push(paused ? 0 : level || 0);
     if (levels.length > 24) levels.shift();
     const bars = $('voz-level').children;
@@ -613,7 +621,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
   function keepPiece({ take, blob, secs }) {
     if (late || closed) return;
     if (!partial.has(take)) partial.set(take, newId());
-    put(group(pid, key), { id: partial.get(take), blob, mime: '', secs, src: 'rec', auto: '', at: new Date().toISOString() });
+    put(group(pid, key), { id: partial.get(take), blob, mime: '', secs, src: 'rec', auto: '', at: new Date(begun + take * 1000).toISOString() });   // (the stretches keep their order)
   }
   // Leaving the screen, or the phone locking it: the recording pauses, and the person is told at what second.
   function left(secs) {
@@ -655,7 +663,7 @@ export function openVoice({ pid, key, label, loose = false, about = '', box, cli
     const good = [];
     for (const blob of takes) {   // all of them, even past what fits: nothing said is left out
       const mime = await sniffBlob(blob);
-      if (mime) good.push({ id: newId(), blob, mime, secs: secs / takes.length, src: 'rec', auto: '', at: new Date().toISOString(), parts: [] });
+      if (mime) good.push({ id: newId(), blob, mime, secs: secs / takes.length, src: 'rec', auto: '', at: new Date(begun + good.length * 1000).toISOString(), parts: [] });
     }
     if (closed) { if (thrown) dropPartial(); return; }
     if (!good.length) { choose('La grabación no ha salido en un formato que se pueda guardar. Prueba con otro navegador o sube un audio ya grabado.'); return; }

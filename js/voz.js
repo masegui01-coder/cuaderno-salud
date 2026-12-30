@@ -29,7 +29,7 @@ const SEEK = 8;                       // how far back from the end of a piece a 
 
 // What kind of audio a file is, by its first bytes: kept with the code that stores audio, and offered here too.
 import { sniff, sniffBlob } from './backend.js';
-import { loopOf, GAP } from './repite.js';
+import { loopOf, unlooped, GAP } from './repite.js';
 export { sniff, sniffBlob };
 
 // ---------- Decoding to what Whisper hears: 16 kHz, one channel ----------
@@ -292,7 +292,12 @@ export async function transcribe(pcm, { onStep, signal } = {}) {
     const text = said(typeof out === 'string' ? out : out?.text);
     // (a loose letter or an «eh» for several seconds of sound: that is what it writes over a noise; «sí» and «no» are answers)
     if (!loopOf(text) && !out?.cut) return text && !(secs > 4 && /^[^\p{L}\p{N}]*(?:\p{L}|eh|ah|oh|m+|h+m+)[^\p{L}\p{N}]*$/iu.test(text)) ? [text] : [];
-    if (!keep) { lost += secs; return [GAP]; }
+    if (!keep) {
+      // What it wrote before going round in circles was heard: it stays, with a mark where it was lost.
+      const kept = loopOf(text) ? unlooped(text) : `${text} ${GAP}`, words = kept.replaceAll(GAP, ' ').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+      lost += Math.max(0, secs - words / 2.2);   // (some two words a second is how people talk)
+      return words > 2 ? [tidy(kept)] : [GAP];
+    }
     const half = cuts(keep, RATE, secs / 2 + 1.5, 3)[1];
     return [...await hear(keep.slice(0, half), depth + 1), ...await hear(keep.slice(half), depth + 1)];
   };
@@ -311,7 +316,7 @@ export async function transcribe(pcm, { onStep, signal } = {}) {
       texts.push(...await hear(pcm.slice(at[i], at[i + 1])));
     }
     onStep?.({ phase: 'run', done: at.length - 1, total: at.length - 1 });
-    const all = tidy(texts.filter((t, i) => t !== GAP || texts[i - 1] !== GAP).join(' '));
+    const all = tidy(texts.join(' ').replaceAll(GAP, '\u0001').replace(/\u0001(?:[\s.,;]*\u0001)+/g, '\u0001').replaceAll('\u0001', GAP));
     if (!all.replaceAll(GAP, '').trim()) throw { code: lost ? 'garbled' : 'empty' };
     // (three loose words beside a gap are not an account of anything)
     if (lost > pcm.length / RATE / 2 || (lost > 4 && all.replaceAll(GAP, '').trim().split(/\s+/).length < 4)) throw { code: 'garbled', text: all };

@@ -27,13 +27,15 @@ export const GAP = '[no se entiende]';
 const seen = new Map();
 export function looped(text) {
   if (!text || text.length < 24) return false;
-  if (!seen.has(text)) { if (seen.size > 500) seen.clear(); seen.set(text, !!loopOf(text)); }
+  // (in a text already saved, only when it fills lines and lines: a short one may be how someone said it, and it was checked)
+  if (!seen.has(text)) { if (seen.size > 500) seen.clear(); const x = loopOf(text); seen.set(text, !!x && x.to - x.from >= 150); }
   return seen.get(text);
 }
 
 /** The text with the words that go round in circles replaced by a mark; everything before and after stays. */
-export function calm(text) {
+export const calm = (text) => (looped(text) ? unlooped(text) : text);
+export function unlooped(text) {
   let t = text;
-  for (let i = 0; i < 6 && looped(t); i++) { const x = loopOf(t); t = t.slice(0, x.from) + GAP + t.slice(x.to); }
+  for (let i = 0; i < 6; i++) { const x = loopOf(t); if (!x) break; t = t.slice(0, x.from) + GAP + t.slice(x.to); }
   return t;
 }

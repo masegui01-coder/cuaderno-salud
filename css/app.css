@@ -927,8 +927,8 @@ dialog.chat[open] { container: chat / size; overflow-y: auto; }
 .pni-was { display: block; font-size: .875rem; color: var(--on-surface-variant); }
 #pni-mine-t:focus { outline: none; }
 /* A small phone, or large text: the answers get the room. */
-/* On its side: the answers in two columns, so that nearly all are in view. */
-@media (max-height: 500px) and (min-width: 560px) { .pni-one .pni-opts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pni-one .pni-opts > p { grid-column: 1 / -1; margin: 0; } .pni .dlg-head { padding-block: 6px; } .pni .dlg-foot { padding-block: 6px; } }
+/* On its side: the answers in three columns, so that all are in view. */
+@media (max-height: 500px) and (min-width: 560px) { .pni-one .pni-opts { grid-template-columns: repeat(3, minmax(0, 1fr)); } .pni-one .pni-opts > p { grid-column: 1 / -1; margin: 0; } .pni .dlg-head { padding-block: 6px; } .pni .dlg-foot { padding-block: 6px; } }
 @media (max-height: 640px) { .big-text .pni-bar { display: none; } }
 @media (max-height: 640px) { .pni-one { gap: 12px; } .pni-one .pni-opts { gap: 8px; } .pni-one .pni-opt { min-height: 48px; padding-block: 6px; } .pni-ask { font-size: 1.375rem; } }
 .big-text .pni .dlg-foot { flex-wrap: nowrap; padding-block: 8px; }

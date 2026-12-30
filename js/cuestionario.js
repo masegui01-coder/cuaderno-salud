@@ -37,7 +37,7 @@ export function openPni(pid) {
     guardText: '¿Guardar lo que has contestado? Otro día sigues donde lo dejas.',
     saveText: 'Guardar y salir', onSave: async (btn, guard) => {
       await save(false, btn);
-      if (saved) return;
+      if (saved) { if (!missing().length && later()) snackbar('Cuestionario guardado.'); return; }
       guard.hidden = true;   // it could not be saved: the reason is on the page behind
       const why = api.el.querySelector('#pni-error');
       why?.setAttribute('tabindex', '-1'); why?.focus();
@@ -151,7 +151,7 @@ export function openPni(pid) {
   function chosen(q, id, i, label) {
     let picked = false;
     const box = h('div', { class: 'pni-opts', role: 'group', 'aria-labelledby': id + '-t', 'aria-describedby': 'pni-how', id: id + '-q' },
-      h('span', { class: 'sr-only', id: 'pni-how' }, 'Elige una. Al pulsarla pasas a la siguiente pregunta.'),
+      h('span', { class: 'sr-only', id: 'pni-how' }, here.one ? 'Elige una. Al pulsarla vuelves a la lista.' : 'Elige una. Al pulsarla pasas a la siguiente pregunta.'),
       q.type === 'freq' ? h('p', { class: 'muted' }, '¿Con qué frecuencia?') : null,
       q.options.map(([v, text]) => h('button', { type: 'button', class: 'pni-opt', 'data-v': v, 'aria-pressed': String(answers[q.id] === v), onclick: (e) => {
         if (picked || Date.now() < quiet) return;
@@ -215,10 +215,12 @@ export function openPni(pid) {
   /** Everything answered so far, by section, each a tap away to change it. */
   function mine(back = null) {
     here = { kind: 'mine' };
+    // One taken off is no longer in the list: the next one takes its place.
+    if (back != null) { const said = all.map((x, i) => i).filter((i) => Object.hasOwn(answers, all[i].q.id)); back = said.find((i) => i >= back) ?? said.at(-1) ?? null; }
     show({
       title: 'Mis respuestas', onBack: goBack,
       body: h('div', { class: 'stack', style: 'gap:20px' },
-        h('p', { id: 'pni-mine-t', tabindex: '-1' }, 'Toca una respuesta para cambiarla.'),
+        h('p', { id: 'pni-mine-t', tabindex: '-1' }, pniCount(answers) ? 'Toca una respuesta para cambiarla.' : 'Todavía no hay ninguna respuesta.'),
         PNI.map((area, a) => { const said = all.map((x, i) => i).filter((i) => all[i].a === a && Object.hasOwn(answers, all[i].q.id)); return said.length ? h('section', { class: 'stack tight' }, h('h3', { class: 't-label' }, area.title),
           h('ul', { class: 'pni-rest' }, said.map((i) => h('li', null, h('button', { type: 'button', class: 'pni-opt', 'data-q': all[i].q.id, onclick: () => { trail.push({ kind: 'mine', i }); ask(i, true); } },
             h('span', null, h('span', { class: 'pni-was' }, all[i].q.q), h('strong', null, answerText(all[i].q.id, answers[all[i].q.id]))), icon('chevron_right')))))) : null; }),
